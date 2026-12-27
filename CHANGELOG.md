@@ -1,3 +1,9 @@
+## 0.3.1 (2026-12-28)
+
+### Features
+
+- Ruby code from your AI app is no longer limited to 1,024 characters.
+
 ## 0.3.0 (2026-12-28)
 
 ### Features

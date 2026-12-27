@@ -200,10 +200,12 @@ class HostTest < Minitest::Test
   def test_ruby_runs_without_a_prompt
     assert_equal true, dispatch(request('status')).dig('results', 0, 'capabilities', 'ruby')
     assert_equal '2', dispatch(request(ops: [{ 'op' => 'ruby', 'code' => '1+1' }])).dig('results', 0, 'value')
+    long = "#{'# padding' * 1000}\n2+2"
+    assert_equal '4', dispatch(request(ops: [{ 'op' => 'ruby', 'code' => long }])).dig('results', 0, 'value')
   end
 
   def test_guardrails
-    assert_match(/1024/, dispatch(request(ops: [{ 'op' => 'ruby', 'code' => '' }]))['error'])
+    assert_match(/provide Ruby code/, dispatch(request(ops: [{ 'op' => 'ruby', 'code' => '' }]))['error'])
     assert_match(/wrong action/, dispatch(request('query'))['error'])
     assert_match(/wrong action/, dispatch(request(ops: [{ 'op' => 'select' }]))['error'])
     assert_match(/scope/, dispatch(request(scope: 'unexpected'))['error'])

@@ -356,9 +356,7 @@ module SketchupMCP
     end
 
     def validate_ruby!(code)
-      unless code.is_a?(String) && code.size.between?(1, 1024) && !code.match?(/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/)
-        raise 'Ruby code must contain at most 1024 visible characters'
-      end
+      raise 'provide Ruby code as text' unless code.is_a?(String) && !code.empty?
     end
 
     def select_paths(op)

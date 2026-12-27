@@ -1,7 +1,7 @@
 Package {
     name: "skp"
     entry: "skp.main"
-    version: "0.3.0"
+    version: "0.3.1"
     toolchain: "0.0.25"
     src: "src"
     windows: Windows { product: "SketchUp MCP", description: "Local SketchUp MCP server" }
