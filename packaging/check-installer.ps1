@@ -22,7 +22,7 @@ function Invoke-Setup([string]$Path, [string[]]$Options) {
 
 Assert ((Invoke-Setup $Setup) -ne 0) 'refuses to install without SketchUp'
 
-$null = New-Item -ItemType Directory -Force $plugins, (Split-Path $claude), (Split-Path $codex)
+$null = New-Item -ItemType Directory -Force ($plugins + (Split-Path $claude) + (Split-Path $codex))
 Set-Content $claude '{"mcpServers":{"other":{"command":"other.exe"}},"theme":"dark"}'
 Set-Content $codex 'model = "example"'
 Assert ((Invoke-Setup $Setup "/LOG=$env:RUNNER_TEMP\install.log") -eq 0) 'installs'

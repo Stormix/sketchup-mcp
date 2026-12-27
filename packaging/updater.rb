@@ -48,14 +48,14 @@ module SketchupMCPUpdater
       raise 'the download is damaged' unless Digest::SHA256.hexdigest(body) == sha256
 
       Sketchup.write_default(TITLE, 'asked', "#{version} #{Time.now.to_i}")
-      finish
       answer = UI.messagebox("SketchUp MCP #{version} is ready to install.\n\nSketchUp will close first and ask you to save your work. Update now?", MB_YESNO)
-      return unless answer == IDYES
+      return finish unless answer == IDYES
 
       @manual = true
       path = File.join(Dir.mktmpdir('sketchup-mcp-'), SETUP)
       File.binwrite(path, body)
       Process.detach(Process.spawn(path, '/SILENT', '/UPDATE=1'))
+      finish
       Sketchup.quit
     end
 
