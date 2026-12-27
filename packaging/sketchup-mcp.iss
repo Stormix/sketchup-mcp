@@ -33,10 +33,13 @@ Type: files; Name: "{code:Plugins|2026}\sketchup_mcp\*.rb"; Check: HasSketchUp('
 Type: files; Name: "{code:Plugins|2027}\sketchup_mcp\*.rb"; Check: HasSketchUp('2027')
 
 [Files]
-Source: "{#Stage}\app\sketchup-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveRunningServer
-Source: "{#Stage}\app\*"; DestDir: "{app}"; Excludes: "sketchup-mcp.exe"; Flags: ignoreversion recursesubdirs
+; A running server also locks this runtime, so an update keeps the copy it finds.
+Source: "{#Stage}\app\vcruntime140.dll"; DestDir: "{app}"; Flags: onlyifdoesntexist
+Source: "{#Stage}\app\*"; DestDir: "{app}"; Excludes: "sketchup-mcp.exe,vcruntime140.dll"; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\plugins\*"; DestDir: "{code:Plugins|2026}"; Flags: ignoreversion recursesubdirs; Check: HasSketchUp('2026')
 Source: "{#Stage}\plugins\*"; DestDir: "{code:Plugins|2027}"; Flags: ignoreversion recursesubdirs; Check: HasSketchUp('2027')
+; Last, so that a failure above leaves the installed server in place.
+Source: "{#Stage}\app\sketchup-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveRunningServer
 
 [Icons]
 Name: "{group}\Getting started"; Filename: "{app}\Getting started.html"
