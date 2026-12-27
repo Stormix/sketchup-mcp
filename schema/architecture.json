@@ -1,0 +1,286 @@
+[
+  {
+    "op": "wall",
+    "description": "Create or replace a managed wall in mm. Supply length, or horizontal start and end instead of origin and angle. Opening x is the left jamb from start and defaults to centered. Path retargets a managed component. Use kind door or window for separate fitted panels.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "length": {"type":"number","minimum":0.1,"maximum":100000000},
+      "start": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "end": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}}
+    },
+    "required": ["height","thickness"]
+  },
+  {
+    "op": "opening",
+    "description": "Add or revise an empty opening by opening_id on a wall path. Pass the wall's current parameters as wall, plus opening width and height in mm. Omit x to center.",
+    "action": "apply",
+    "properties": {
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "wall": {"type":"object","additionalProperties":true},
+      "opening_id": {"type":"string","minLength":1,"maxLength":160},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "x": {"type":"number","minimum":0,"maximum":100000000},
+      "sill": {"type":"number","minimum":0,"maximum":100000000}
+    },
+    "required": ["path","wall","opening_id","width","height"]
+  },
+  {
+    "op": "door",
+    "description": "Add or revise a door by opening_id on a wall path. Pass the wall's current parameters as wall, plus opening width and height in mm. Omit x to center. To move or resize an existing door/window also pass its panel_path.",
+    "action": "apply",
+    "properties": {
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "wall": {"type":"object","additionalProperties":true},
+      "opening_id": {"type":"string","minLength":1,"maxLength":160},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "x": {"type":"number","minimum":0,"maximum":100000000},
+      "sill": {"type":"number","minimum":0,"maximum":100000000},
+      "panel_path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255}
+    },
+    "required": ["path","wall","opening_id","width","height"]
+  },
+  {
+    "op": "window",
+    "description": "Add or revise a window by opening_id on a wall path. Pass the wall's current parameters as wall, plus opening width and height in mm. Omit x to center. To move or resize an existing door/window also pass its panel_path.",
+    "action": "apply",
+    "properties": {
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "wall": {"type":"object","additionalProperties":true},
+      "opening_id": {"type":"string","minLength":1,"maxLength":160},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "x": {"type":"number","minimum":0,"maximum":100000000},
+      "sill": {"type":"number","minimum":0,"maximum":100000000},
+      "panel_path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255}
+    },
+    "required": ["path","wall","opening_id","width","height"]
+  },
+  {
+    "op": "floor",
+    "description": "Rectangular slab extending up from origin, in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000}
+    },
+    "required": ["width","depth","thickness"]
+  },
+  {
+    "op": "stairs",
+    "description": "Solid straight stair along local X. Length is total horizontal run and height is total rise in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "length": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "steps": {"type":"integer","minimum":2,"maximum":128}
+    },
+    "required": ["length","width","height","steps"]
+  },
+  {
+    "op": "roof",
+    "description": "Two pitched roof panels. Width spans the gable, depth follows the ridge, height is rise above the eaves, thickness is vertical, in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000}
+    },
+    "required": ["width","depth","height","thickness"]
+  },
+  {
+    "op": "railing",
+    "description": "Handrail and equally spaced square posts along local X in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "length": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "posts": {"type":"integer","minimum":2,"maximum":128}
+    },
+    "required": ["length","height","thickness","posts"]
+  },
+  {
+    "op": "column",
+    "description": "Round column centered at origin with radius and optional segments, or rectangular post from origin with width and depth, in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "radius": {"type":"number","minimum":0.1,"maximum":100000000},
+      "segments": {"type":"integer","minimum":6,"maximum":128}
+    },
+    "required": ["height"]
+  },
+  {
+    "op": "room",
+    "description": "Outer width and depth in mm. Emit four linked walls and a slab below origin. Front wall takes openings. To update the room pass paths mapping every emitted id to its persistent path.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "slab": {"type":"number","minimum":0.1,"maximum":100000000},
+      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
+      "paths": {"type":"object","additionalProperties":true}
+    },
+    "required": ["id","width","depth","height","thickness"]
+  },
+  {
+    "op": "finish",
+    "description": "Horizontal finish layer extending up from origin. Set material to an existing finish.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000}
+    },
+    "required": ["width","depth","thickness","material"]
+  },
+  {
+    "op": "trim",
+    "description": "Straight trim along local X, with a rectangular profile in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "length": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000}
+    },
+    "required": ["length","height","thickness"]
+  },
+  {
+    "op": "furniture",
+    "description": "Editable multi-part furniture using overall width, depth and height in mm. Use the same definition_key for identical items.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "room": {"type":"string","minLength":1,"maxLength":255},
+      "storey": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "width": {"type":"number","minimum":0.1,"maximum":100000000},
+      "depth": {"type":"number","minimum":0.1,"maximum":100000000},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "style": {"type":"string","enum":["chair","table","desk","bed","sofa","cabinet","shelf","counter"]},
+      "definition_key": {"type":"string","minLength":1,"maxLength":160}
+    },
+    "required": ["style","width","depth","height"]
+  },
+  {
+    "op": "storey",
+    "description": "Place linked architectural elements relative to origin. Walls, columns, rooms and stairs without height follow the storey height. To revise, supply only affected elements and their paths. A room update uses paths. Origin is the storey base elevation.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "elements": {"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"op":{"type":"string","enum":["wall","room","floor","stairs","roof","column","trim","railing","finish","furniture"]}},"required":["op"],"additionalProperties":true}}
+    },
+    "required": ["id","height","elements"]
+  },
+  {
+    "op": "storey_height",
+    "description": "Change the inherited height of walls, columns and stairs, keeping their positions, fitted panels and explicit heights intact. Pass fresh query rows with path and parameters for the storey. Only supplied members change. Other storeys and independently placed roofs and floors stay put.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "members": {"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":2048},"parameters":{"type":"object","additionalProperties":true}},"required":["path","parameters"],"additionalProperties":true}}
+    },
+    "required": ["id","height","members"]
+  }
+]

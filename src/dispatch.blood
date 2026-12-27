@@ -1,0 +1,145 @@
+namespace skp
+
+priv fn parse(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+priv fn field(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+priv fn string(value: std.json.Value, key: str) -> str { field(value, key).as_str() ?? "" }
+
+priv fn problem(message: str) -> str {
+    "{\"ok\":false,\"error\":${std.json.encode(message)}}"
+}
+
+priv fn extend_object(value: std.json.Value, extra: str) -> str {
+    if !value.is_object() || value.len() == 0 { return "{$extra}" }
+    let raw = value.encode()
+    "${raw[0..raw.len() - 1]},$extra}"
+}
+
+priv fn compiled(ops: std.json.Value, max_ops: u64) -> str {
+    if !ops.is_array() || ops.len() == 0 { return problem("An edit needs at least one operation") }
+    let result: Vec<str> = []
+    let size: u64 = 0
+    for i in 0..ops.len() {
+        let .Some(op) = ops.at_view(i) else { return problem("Malformed batch") }
+        let raw = op.encode()
+        let error = skp.schema.validate(raw, "apply")
+        if !error.is_empty() { return problem("ops[$i] $error") }
+        let planned = match skp.schema.domain(string(op, "op")) {
+            "architecture" => skp.architecture.plan(raw),
+            "geometry" => skp.geometry.plan(raw),
+            _ => "[$raw]",
+        }
+        let parts = parse(planned)
+        if !parts.is_array() {
+            if parts.get_view("error").is_some() { return planned }
+            return problem("Planning failed for ops[$i]")
+        }
+        if parts.len() + result.len() > max_ops { return problem("Expanded batch exceeds $max_ops operations") }
+        for j in 0..parts.len() {
+            let item = parts.at(j) ?? .Null
+            let encoded = item.encode()
+            size += encoded.len() + 1
+            if size > 8388608 { return problem("Expanded geometry exceeds 8 MiB") }
+            result.push(move encoded)
+        }
+    }
+    "[${std.text.join(result, ",")}]"
+}
+
+priv fn preview_drawing(raw: str) -> str needs { std.sys.Fs } {
+    let output = skp.drawings.plan(raw)
+    let obj = parse(output)
+    if obj.get_view("error").is_some() { return output }
+    let ops = field(obj, "ops")
+    for i in 0..ops.len() {
+        let error = skp.schema.validate((ops.at(i) ?? .Null).encode(), "apply")
+        if !error.is_empty() { return problem("Drawing operation $i is invalid: $error") }
+    }
+    output
+}
+
+priv fn file_request(op: std.json.Value) -> str needs { std.sys.Process, skp.offline.Sdk } {
+    if string(op, "op") != "generate" { return skp.offline.run(op.encode()) }
+    let batch = compiled(field(op, "operations"), 4096)
+    if !batch.starts_with("[") { return batch }
+    let path = field(op, "path").encode()
+    skp.offline.run("{\"op\":\"generate\",\"path\":$path,\"operations\":$batch}")
+}
+
+priv struct Request {
+    priv agent: str
+    priv id: str
+    priv target: str
+    priv diagnostics: bool
+}
+
+priv fn live(req: Request, action: str, props: str) -> str needs { std.sys.Fs, std.sys.Env, skp.transport.Pool, std.sys.Process } {
+    let frame = "{\"action\":${std.json.encode(action)},\"agent\":${std.json.encode(req.agent)},\"id\":${std.json.encode(req.id)},\"diagnostics\":${req.diagnostics}$props}"
+    let start = std.perf.now_ns()
+    let reply = skp.transport.send(req.target, frame)
+    if !req.diagnostics { return reply }
+    let duration = std.perf.now_ns() - start
+    extend_object(parse(reply), "\"bridge_roundtrip_ms\":${duration.to_f64() / 1000000.0},\"response_bytes\":${reply.len()}")
+}
+
+priv fn dispatch(name: str, args: std.json.Value, req: Request) -> str
+    needs { std.sys.Fs, std.sys.Env, skp.transport.Pool, std.sys.Process, skp.offline.Sdk } {
+    let op = field(args, "operation")
+    if !op.is_null() {
+        let action = match name {
+            "sketchup_plan" => "plan",
+            "sketchup_analyze" => "analyze",
+            _ => "offline",
+        }
+        let error = skp.schema.validate(op.encode(), action)
+        if !error.is_empty() { return problem(error) }
+    }
+    match name {
+        "sketchup_search" => skp.schema.search(string(args, "query")),
+        "sketchup_plan" => preview_drawing(op.encode()),
+        "sketchup_file" => file_request(op),
+        "sketchup_analyze" => measured(req, op.encode(), field(args, "query")),
+        "sketchup_query" => {
+            let ops = field(args, "ops")
+            for i in 0..ops.len() {
+                let error = skp.schema.validate((ops.at(i) ?? .Null).encode(), "query")
+                if !error.is_empty() { return problem("ops[$i] $error") }
+            }
+            live(req, "query", ",\"ops\":${ops.encode()}")
+        }
+        "sketchup_edit" | "sketchup_session" => {
+            let editing = name == "sketchup_edit"
+            let action = string(args, if editing { "mode" } else { "action" })
+            if action == "list" { return skp.transport.sessions() }
+            if action == "status" { return live(req, action, "") }
+            if req.target.is_empty() { return problem("Specify the model session from status") }
+            if action != "preview" && string(args, "id").is_empty() { return problem("Provide an explicit request id") }
+            if action == "receipt" || action == "cancel" { return live(req, action, "") }
+            let rev = field(args, "revision")
+            if action != "preview" && rev.as_u64().is_none() { return problem("Provide the revision from status or preview") }
+            if action == "undo" { return live(req, action, ",\"revision\":${rev.encode()}") }
+            let scope_name = field(args, "scope").as_str() ?? "one"
+            let batch = compiled(field(args, "ops"), 512)
+            if !batch.starts_with("[") { return batch }
+            live(req, action, ",\"revision\":${rev.encode()},\"scope\":${std.json.encode(scope_name)},\"ops\":$batch")
+        }
+        _ => problem("Unknown tool"),
+    }
+}
+
+priv fn run_call(job: Work, agent: str) -> str
+    needs { std.sys.Fs, std.sys.Env, skp.transport.Pool, std.sys.Process, skp.offline.Sdk } {
+    let start = std.perf.now_ns()
+    let err = skp.schema.check(job.arguments, tool_schema(job.name))
+    if !err.is_empty() { return problem(err) }
+    let args = parse(job.arguments)
+    let req = Request {
+        agent: agent.clone(), id: job.key.clone(), target: string(args, "session"),
+        diagnostics: field(args, "diagnostics") == .Bool(true),
+    }
+    let raw = dispatch(job.name, args, req)
+    if !req.diagnostics { return raw }
+    let total = (std.perf.now_ns() - start).to_f64() / 1000000.0
+    let obj = parse(raw)
+    let rtt = field(obj, "bridge_roundtrip_ms").as_f64() ?? 0.0
+    extend_object(obj, "\"blood_ms\":${total - rtt},\"total_ms\":$total")
+}

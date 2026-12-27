@@ -1,0 +1,131 @@
+namespace skp.drawings
+
+priv fn arc(mut preview: Preview, t: Transform, path: Path, center: Point, radius: f64, start: f64, sweep: f64, circle: bool) fails { Invalid } {
+    if radius <= 0.0 || !sweep.is_finite() || sweep.abs() <= 0.0 || sweep.abs() > 360.0 {
+        fail Invalid { why: "Invalid DXF radius or arc angles" }
+    }
+    if path.kind == "wall" { warn(mut preview, "Curved edges on wall layers remain curves. Confirm curved wall construction.") }
+    let sx = std.f64.hypot(t.xx, t.yx)
+    let sy = std.f64.hypot(t.xy, t.yy)
+    let dot = t.xx * t.xy + t.yx * t.yy
+    if (sx - sy).abs() > 1.0e-9 * sx || dot.abs() > 1.0e-9 * sx * sy {
+        let steps = std.f64.max(3.0, (sweep.abs() / 5.0).ceil()).to_u64()
+        let n = if circle { steps } else { steps + 1 }
+        let vertices: Vec<Point> = []
+        for i in 0..n {
+            let angle = (start + sweep * i.to_f64() / steps.to_f64()) * (std.f64.PI / 180.0)
+            let p = Point { x: center.x + radius * angle.cos(), y: center.y + radius * angle.sin(), z: center.z }
+            vertices.push(transform(t, p))
+        }
+        let shape = Path { points: [], kind: "curve", closed: circle, tag: path.tag.clone() }
+        warn(mut preview, "Nonuniform block scale. Elliptical arcs use line segments at most 5 degrees apart.")
+        curve(mut preview, vertices, shape)?
+        return
+    }
+    let r = radius * sx
+    if !(r >= 0.0254 && r <= 100_000_000.0) { fail Invalid { why: "DXF radius out of range after scaling" } }
+    let body = if circle { "{\"op\":\"circle\"" } else { "{\"op\":\"arc\"" }
+    body.push(",\"center\":")
+    body.push(std.json.encode(xyz(transform(t, center))?))
+    body.push(",\"radius\":")
+    body.push(std.json.encode(r))
+    if !circle {
+        let direction: f64 = if t.xx * t.yy - t.yx * t.xy < 0.0 { -1.0 } else { 1.0 }
+        let rotation = std.f64.atan2(t.yx, t.xx) * (180.0 / std.f64.PI)
+        let angle = (rotation + direction * start).rem_euclid(360.0)
+        if !angle.is_finite() { fail Invalid { why: "Invalid transformed DXF arc" } }
+        body.push(",\"start_deg\":")
+        body.push(std.json.encode(angle))
+        body.push(",\"sweep_deg\":")
+        body.push(std.json.encode(direction * sweep))
+    }
+    body.push(metadata(path, 0, 1))
+    body.push("}")
+    emit(mut preview, move body)?
+}
+
+@derive(Copy)
+priv struct Vertex {
+    priv p: Point
+    priv bulge: f64 = 0.0
+}
+
+priv fn lw_vertices(rec: Record) -> Vec<Vertex> fails { Invalid } {
+    let z = num(rec, 38, 0.0)?
+    let vertices: Vec<Vertex> = []
+    for f in rec.fields {
+        if f.code == 10 {
+            if vertices.len() >= 1024 { fail Invalid { why: "Split polylines over 1024 vertices" } }
+            vertices.push(Vertex { p: Point { x: parse_num(f)?, y: std.f64.NAN, z } })
+        } else if f.code == 20 || f.code == 42 {
+            if vertices.is_empty() { fail Invalid { why: "Missing vertex X before line ${f.line}" } }
+            let last = vertices.len() - 1
+            if f.code == 20 {
+                vertices[last].p.y = parse_num(f)?
+            } else {
+                vertices[last].bulge = parse_num(f)?
+            }
+        }
+    }
+    if integer(rec, 90, vertices.len())? != vertices.len() {
+        fail Invalid { why: "DXF LWPOLYLINE vertex count mismatch" }
+    }
+    vertices
+}
+
+priv fn legacy_vertices(drawing: Drawing, rec: Record, mut i: u64, end: u64, flags: u64) -> Vec<Vertex> fails { Invalid } {
+    if flags & 0x56 != 0 { fail Invalid { why: "Fitted curves and polyface meshes need native import" } }
+    let elevation = num(rec, 30, 0.0)?
+    let vertices: Vec<Vertex> = []
+    while i < end && drawing.records[i].kind == "VERTEX" {
+        if vertices.len() >= 1024 { fail Invalid { why: "Split polylines over 1024 vertices" } }
+        let v = drawing.records[i]
+        let p = coord(v, 10)?
+        if flags & 8 == 0 { p.z = elevation }
+        vertices.push(Vertex { p, bulge: num(v, 42, 0.0)? })
+        i += 1
+    }
+    if i == end || drawing.records[i].kind != "SEQEND" {
+        fail Invalid { why: "Missing DXF SEQEND after POLYLINE" }
+    }
+    i += 1
+    vertices
+}
+
+priv fn polyline(mut preview: Preview, req: Request, drawing: Drawing, rec: Record, mut i: u64, end: u64, t: Transform, path: Path) fails { Invalid } {
+    let flags = integer(rec, 70, 0)?
+    let verts = if rec.kind == "LWPOLYLINE" { lw_vertices(rec)? } else { legacy_vertices(drawing, rec, mut i, end, flags)? }
+    let n = verts.len()
+    if n < 2 { fail Invalid { why: "Polyline has fewer than two vertices" } }
+    let closed = flags & 1 != 0
+    if closed && distance(verts[0].p, verts[n - 1].p) == 0.0 { n -= 1 }
+    if n < 2 { fail Invalid { why: "Degenerate closed polyline" } }
+    let count = if closed { n } else { n - 1 }
+    let has_arc = false
+    for j in 0..count {
+        if verts[j].bulge != 0.0 { has_arc = true }
+    }
+    if !has_arc {
+        let points: Vec<Point> = []
+        for j in 0..n { points.push(transform(t, verts[j].p)) }
+        let shape = Path { points: [], kind: path.kind.clone(), closed, tag: path.tag.clone() }
+        trace_path(mut preview, req, shape, points)?
+        return
+    }
+    for j in 0..count {
+        let a = verts[j].p
+        let b = verts[(j + 1) % n].p
+        let bulge = verts[j].bulge
+        if bulge == 0.0 {
+            let points: Vec<Point> = [transform(t, a), transform(t, b)]
+            trace_path(mut preview, req, path, points)?
+        } else {
+            if a.z != b.z { fail Invalid { why: "Nonplanar bulge requires native import" } }
+            // DXF stores tan(sweep / 4) at the segment's first vertex.
+            let k = (1.0 - bulge * bulge) / (4.0 * bulge)
+            let center = Point { x: (a.x + b.x) / 2.0 - k * (b.y - a.y), y: (a.y + b.y) / 2.0 + k * (b.x - a.x), z: a.z }
+            let start = std.f64.atan2(a.y - center.y, a.x - center.x) * (180.0 / std.f64.PI)
+            arc(mut preview, t, path, center, distance(a, center), start, bulge.atan() * (720.0 / std.f64.PI), false)?
+        }
+    }
+}

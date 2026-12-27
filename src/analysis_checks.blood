@@ -1,0 +1,181 @@
+namespace skp.analysis
+
+@derive(std.Json)
+priv struct Finding {
+    priv code: str
+    priv path: str
+    priv measured: std.json.Value
+    priv expected: std.json.Value
+    priv recommendation: str
+    @std.Json(omit_empty: true)
+    priv other_path: str = ""
+    @std.Json(omit_empty: true)
+    priv translate_mm: Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct Checks {
+    priv inspected: u64
+    priv findings: Vec<Finding> = []
+    priv truncated: bool = false
+    priv collision_pairs_checked: u64 = 0
+}
+
+priv fn value<T: std.Json>(n: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(n)) ?? .Null
+}
+
+priv fn record(mut out: Checks, req: Request, move issue: Finding) {
+    if out.findings.len() < req.max_findings { out.findings.push(move issue) }
+    else { out.truncated = true }
+}
+
+priv fn compare_number(mut out: Checks, req: Request, row: Measurement, field: str, actual: f64, target: Option<f64>, tolerance: f64) {
+    if target is .Some(expected) && (actual - expected).abs() > tolerance {
+        record(mut out, req, Finding {
+            code: field.clone()
+            path: row.path.clone()
+            measured: value(actual)
+            expected: value(expected)
+            recommendation: "Inspect this part's profile and cut-outs. Rebuild only this instance after checking its dimensions."
+        })
+    }
+}
+
+priv fn compare_vector(mut out: Checks, req: Request, row: Measurement, field: str, actual: Vec<f64>, expected: Vec<f64>, tolerance: f64) {
+    for i in 0..3 {
+        if actual.len() != 3 || (actual[i] - expected[i]).abs() > tolerance {
+            record(mut out, req, Finding {
+                code: field.clone()
+                path: row.path.clone()
+                measured: value(actual)
+                expected: value(expected)
+                recommendation: "Check import units, parent scale and orientation before transforming this instance."
+            })
+            return
+        }
+    }
+}
+
+priv fn scales(matrix: Vec<f64>) -> Vec<f64> {
+    let result: Vec<f64> = []
+    if matrix.len() == 16 {
+        for i in 0..3 {
+            let j = i * 4
+            let x = matrix[j]
+            let y = matrix[j + 1]
+            let z = matrix[j + 2]
+            result.push((x * x + y * y + z * z).sqrt())
+        }
+    }
+    result
+}
+
+priv fn inspect_part(mut out: Checks, req: Request, row: Measurement, intent: Intent) {
+    let container = is_container(row)
+    let expected_openings = intent.opening_count
+    let front = intent.net_front_area_m2
+    let volume = intent.volume_m3
+    if row.kind == "wall" && row.parameters is .Some(wall) {
+        if front.is_none() { front = wall.front_m2 }
+        if volume.is_none() { volume = wall.volume_m3 }
+        if expected_openings.is_none() {
+            if wall.openings is .Some(holes) { expected_openings = .Some(holes.len()) }
+            else if wall.front_m2.is_some() { expected_openings = .Some(0) }
+        }
+    }
+    if expected_openings is .Some(n) && n != row.opening_count {
+        record(mut out, req, Finding {
+            code: if n > row.opening_count { "missing_opening" } else { "extra_opening" }
+            path: row.path.clone()
+            measured: value(row.opening_count)
+            expected: value(n)
+            recommendation: "Compare the opening positions with the front face and recut only the affected wall."
+        })
+    }
+    compare_number(mut out, req, row, "area_m2", row.area_m2, intent.area_m2, req.tolerance_m2)
+    compare_number(mut out, req, row, "net_front_area_m2", row.net_front_area_m2, front, req.tolerance_m2)
+    compare_number(mut out, req, row, "volume_m3", row.volume_m3, volume, req.tolerance_m3)
+    if intent.dimensions_mm is .Some(expected) {
+        compare_vector(mut out, req, row, "dimensions_mm", row.dimensions_mm, expected, req.tolerance_mm)
+    }
+    if intent.scale is .Some(expected) {
+        compare_vector(mut out, req, row, "unexpected_scale", scales(row.transform), expected, 0.0001)
+    } else if container && !row.transform.is_empty() {
+        compare_vector(mut out, req, row, "unexpected_scale", scales(row.transform), [1.0, 1.0, 1.0], 0.0001)
+    }
+    if row.duplicate_faces > 0 {
+        record(mut out, req, Finding {
+            code: "duplicate_faces"
+            path: row.path.clone()
+            measured: value(row.duplicate_faces)
+            expected: std.json.Value.from_u64(0)
+            recommendation: "Locate coincident faces in this instance and preserve the intended face and its materials."
+        })
+    }
+    let wants_solid = intent.solid ?? (container && (row.kind == "wall" || row.direct_faces >= 4))
+    if wants_solid && (!row.solid || row.boundary_edges > 0 || row.nonmanifold_edges > 0) {
+        let defects = std.json.object()
+        defects.push("solid", value(row.solid))
+        defects.push("boundary_edges", value(row.boundary_edges))
+        defects.push("nonmanifold_edges", value(row.nonmanifold_edges))
+        record(mut out, req, Finding {
+            code: "broken_solid"
+            path: row.path.clone()
+            measured: defects.finish()
+            expected: value(true)
+            recommendation: "Close naked edges and remove interior faces before retrying solid operations."
+        })
+    } else if intent.solid is .Some(false) && row.solid {
+        record(mut out, req, Finding {
+            code: "unexpected_solid"
+            path: row.path.clone()
+            measured: value(true)
+            expected: value(false)
+            recommendation: "Inspect the closing faces before converting this solid to an open surface."
+        })
+    }
+}
+
+priv fn check(req: Request, rows: Vec<Measurement>, seen: Set<str>) -> str {
+    let index: Map<str, u64> = Map.new()
+    let out = Checks { inspected: rows.len() }
+    for i in 0..req.intent.len() {
+        let item = req.intent[i]
+        if item.path.is_empty() || index.contains(item.path) { return error("Missing or repeated intent path") }
+        if item.dimensions_mm is .Some(v) && !valid_vector(v) { return error("Expected three nonnegative dimensions in mm") }
+        if item.scale is .Some(v) && !valid_vector(v) { return error("Expected three nonnegative scale factors") }
+        if (item.area_m2 ?? 0.0) < 0.0 || (item.net_front_area_m2 ?? 0.0) < 0.0 || (item.volume_m3 ?? 0.0) < 0.0 {
+            return error("Expected nonnegative areas and volumes")
+        }
+        index.insert(item.path.clone(), i)
+        if !seen.contains(item.path) {
+            record(mut out, req, Finding {
+                code: "missing_object"
+                path: item.path.clone()
+                measured: .Null
+                expected: value(item)
+                recommendation: "Refresh the query and verify the session, filter and instance path before creating a replacement."
+            })
+        }
+    }
+    for row in rows {
+        if out.truncated { break }
+        if index.get_cloned(row.path) is .Some(i) {
+            inspect_part(mut out, req, row, req.intent[i])
+        } else {
+            inspect_part(mut out, req, row, Intent {
+                path: row.path.clone()
+                dimensions_mm: .None
+                scale: .None
+                area_m2: .None
+                net_front_area_m2: .None
+                volume_m3: .None
+                opening_count: .None
+                solid: .None
+            })
+        }
+    }
+    if req.collisions && !out.truncated { collisions(mut out, req, rows) }
+    std.json.encode(out)
+}

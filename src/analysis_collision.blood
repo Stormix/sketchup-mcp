@@ -1,0 +1,142 @@
+namespace skp.analysis
+
+priv struct Frame {
+    priv center: [f64; 3]
+    priv axes: [[f64; 3]; 3]
+}
+
+priv fn frame(row: Measurement) -> Frame {
+    let b = row.bounds_mm
+    let local = row.local_bounds_mm
+    let center: [f64; 3] = [0.0; 3]
+    let axes: [[f64; 3]; 3] = [[0.0; 3]; 3]
+    for i in 0..3 {
+        center[i] = (b[i] + b[i + 3]) * 0.5
+        if local.len() == 6 && row.transform.len() == 16 {
+            let r = (local[i + 3] - local[i]) * 0.5
+            for j in 0..3 { axes[i][j] = r * row.transform[4 * i + j] }
+        } else {
+            axes[i][i] = (b[i + 3] - b[i]) * 0.5
+        }
+    }
+    Frame { center, axes }
+}
+
+priv fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+}
+
+priv fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+}
+
+priv fn radius(box: Frame, axis: [f64; 3]) -> f64 {
+    dot(box.axes[0], axis).abs() + dot(box.axes[1], axis).abs() + dot(box.axes[2], axis).abs()
+}
+
+priv fn filled_box(row: Measurement, box: Frame) -> bool {
+    let volume = dot(cross(box.axes[0], box.axes[1]), box.axes[2]).abs() * 8.0 / 1000000000.0
+    row.solid && volume > 0.0 && (volume - row.volume_m3).abs() <= volume * 0.0000001
+}
+
+// Separating axes for an affine box pair are six face normals and nine edge pairs.
+priv fn separation(a: Frame, b: Frame, eps: f64) -> Option<[f64; 3]> {
+    let best = std.f64.INFINITY
+    let shift: [f64; 3] = [0.0; 3]
+    for i in 0..15 {
+        let n = if i < 3 { cross(a.axes[i], a.axes[(i + 1) % 3]) }
+            else if i < 6 { cross(b.axes[i - 3], b.axes[(i + 1) % 3]) }
+            else { cross(a.axes[(i - 6) / 3], b.axes[i % 3]) }
+        let norm = dot(n, n).sqrt()
+        if norm <= 1.0e-12 { continue }
+        let distance = dot(b.center, n) - dot(a.center, n)
+        let penetration = (radius(a, n) + radius(b, n) - distance.abs()) / norm
+        if penetration <= eps { return .None }
+        if penetration < best {
+            best = penetration
+            let factor = if distance < 0.0 { -best / norm } else { best / norm }
+            for j in 0..3 { shift[j] = n[j] * factor }
+        }
+    }
+    if best.is_finite() { .Some(shift) } else { .None }
+}
+
+priv fn in_opening(wall: Measurement, other: Frame, req: Request) -> bool {
+    if wall.kind != "wall" || wall.opening_count == 0 { return false }
+    let .Some(params) = wall.parameters else { return false }
+    let .Some(holes) = params.openings else { return false }
+    if holes.len() != wall.opening_count { return false }
+    let .Some(front) = params.front_m2 else { return false }
+    if (wall.net_front_area_m2 - front).abs() > req.tolerance_m2 { return false }
+    let m = wall.transform
+    if m.len() != 16 || m[2].abs() > 0.0000001 || m[6].abs() > 0.0000001 || m[8].abs() > 0.0000001 || m[9].abs() > 0.0000001 { return false }
+    if (m[10] - 1.0).abs() > 0.0000001 || (m[0] * m[0] + m[1] * m[1] - 1.0).abs() > 0.0000001 { return false }
+    if (m[0] * m[4] + m[1] * m[5]).abs() > 0.0000001 { return false }
+    let x = (other.center[0] - m[12]) * m[0] + (other.center[1] - m[13]) * m[1]
+    let z = other.center[2] - m[14]
+    let half_width = radius(other, [m[0], m[1], 0.0])
+    let half_height = radius(other, [0.0, 0.0, 1.0])
+    let eps = req.tolerance_mm
+    for hole in holes {
+        if x - half_width >= hole.x - eps && x + half_width <= hole.x + hole.width + eps &&
+            z - half_height >= hole.sill - eps && z + half_height <= hole.sill + hole.height + eps {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compare_pair(mut out: Checks, req: Request, a: Measurement, b: Measurement) {
+    let x = a.bounds_mm
+    let y = b.bounds_mm
+    let overlap: [f64; 3] = [0.0; 3]
+    for i in 0..3 {
+        let depth = x[i + 3].min(y[i + 3]) - x[i].max(y[i])
+        if depth <= req.tolerance_mm { return }
+        overlap[i] = depth
+    }
+    if a.path.starts_with("${b.path}.") || b.path.starts_with("${a.path}.") { return }
+    let first = frame(a)
+    let second = frame(b)
+    let .Some(shift) = separation(first, second, req.tolerance_mm) else { return }
+    if in_opening(a, second, req) || in_opening(b, first, req) { return }
+    let exact = filled_box(a, first) && filled_box(b, second)
+    let evidence = std.json.object()
+    evidence.push("world_bounds_overlap_mm", value<Vec<f64>>([overlap[0], overlap[1], overlap[2]]))
+    evidence.push("box_penetration_mm", value(dot(shift, shift).sqrt()))
+    record(mut out, req, Finding {
+        code: if exact { "collision" } else { "possible_collision" }
+        path: b.path.clone()
+        other_path: a.path.clone()
+        measured: evidence.finish()
+        expected: value("separate")
+        recommendation: if exact {
+            "Preview translating path by translate_mm in world axes, then recheck its neighbours."
+        } else {
+            "Inspect the overlapping bounds for empty space and intentional joins. Preview translate_mm only if the solids clash."
+        }
+        translate_mm: [shift[0], shift[1], shift[2]]
+    })
+}
+
+priv fn collisions(mut out: Checks, req: Request, rows: Vec<Measurement>) {
+    let order: Vec<u64> = []
+    for i in 0..rows.len() {
+        if is_container(rows[i]) && rows[i].direct_faces > 0 && rows[i].bounds_mm.len() == 6 { order.push(i) }
+    }
+    order.sort_by { a, b => rows[a].bounds_mm[0].cmp(rows[b].bounds_mm[0]).then(a.cmp(b)) }
+    for i in 0..order.len() {
+        let a = rows[order[i]]
+        for j in (i + 1)..order.len() {
+            let b = rows[order[j]]
+            if b.bounds_mm[0] >= a.bounds_mm[3] - req.tolerance_mm { break }
+            if out.collision_pairs_checked >= 2000000 {
+                out.truncated = true
+                return
+            }
+            out.collision_pairs_checked += 1
+            compare_pair(mut out, req, a, b)
+            if out.truncated { return }
+        }
+    }
+}

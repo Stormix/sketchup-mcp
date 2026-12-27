@@ -1,0 +1,251 @@
+namespace skp.transport
+
+// Install with provide { std.sys.Host, skp.transport.Pool.Live } around the MCP loop.
+pub shareable service Pool default Pool.Live {
+    fn exchange(session: str, port: u16, frame: std.bytes.Bytes, retry: bool) -> str
+}
+
+priv const LIMIT: u64 = 4_194_304
+
+@derive(std.Json)
+priv struct Endpoint {
+    priv session: str
+    priv port: u16
+    priv token: str
+    priv build: str
+    priv ruby: str
+    priv pid: u64
+}
+
+@derive(std.Json)
+priv struct PublicHost {
+    priv session: str
+    priv build: str
+    priv ruby: str
+    priv pid: u64
+}
+
+priv fn error(message: str) -> str {
+    "{\"ok\":false,\"error\":${std.json.encode(message)}}"
+}
+
+priv fn hex(s: str, size: u64) -> bool {
+    if s.len() != size { return false }
+    for i in 0..size {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn valid(ep: Endpoint, name: str) -> bool {
+    ep.port > 0 && ep.pid > 0 && hex(ep.session, 32) && hex(ep.token, 64) &&
+        name == "${ep.session}.json" && ep.build.len() <= 80 && ep.ruby.len() <= 80 &&
+        !ep.build.contains(ep.token) && !ep.ruby.contains(ep.token)
+}
+
+priv fn directory() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if base.is_empty() { return "" }
+    std.path.join(base, "SketchupMCP/sessions")
+}
+
+priv fn read_endpoint(dir: str, name: str) -> Option<Endpoint> needs { std.sys.Process, std.sys.Fs } {
+    if dir.is_empty() || name.len() != 37 || !name.ends_with(".json") { return .None }
+    let path = std.path.join(dir, name)
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if !(stat.kind is .File) || stat.len > 4096 { return .None }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let ep = std.json.decode<Endpoint>(raw) catch { std.json.Bad { .. } => return .None }
+    if !valid(ep, name) { return .None }
+    // Signal 0 on Windows checks liveness with WaitForSingleObject without mutating the process.
+    if (try std.sys.Process.kill(ep.pid, 0)).is_err() { return .None }
+    .Some(move ep)
+}
+
+priv fn discover(dir: str) -> Vec<Endpoint> needs { std.sys.Process, std.sys.Fs } {
+    let hosts: Vec<Endpoint> = []
+    if dir.is_empty() { return hosts }
+    let entries = std.sys.Fs.list(dir) ?? []
+    for entry in entries {
+        if entry.kind is .File {
+            if read_endpoint(dir, entry.name) is .Some(host) { hosts.push(move host) }
+        }
+    }
+    hosts
+}
+
+pub fn sessions() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let visible: Vec<PublicHost> = []
+    for ep in discover(directory()) {
+        visible.push(PublicHost { session: ep.session.clone(), build: ep.build.clone(), ruby: ep.ruby.clone(), pid: ep.pid })
+    }
+    "{\"sessions\":${std.json.encode(visible)}}"
+}
+
+priv fn request_action(request: str) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(request)
+    if cursor.get_field("token")?.is_some() || cursor.get_field("session")?.is_some() { return "" }
+    let action = cursor.field("action")?.as_str()?
+    cursor.skip_value()?
+    if cursor.at_end() { action } else { "" }
+}
+
+pub fn send(target: str, request: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, Pool } {
+    if request.len() >= LIMIT { return error("Bridge request exceeds 4 MiB") }
+    if !request.starts_with("{") || request.contains("\n") || request.contains("\r") { return error("Expected one compact JSON request") }
+    let action = request_action(request) ?? ""
+    if action.is_empty() { return error("Invalid bridge envelope") }
+    let dir = directory()
+    let selected: Option<Endpoint> = if target.is_empty() {
+        let hosts = discover(dir)
+        if hosts.len() > 1 { return error("Multiple SketchUp sessions, specify a session") }
+        hosts.get_cloned(0)
+    } else {
+        if !hex(target, 32) { return error("Invalid SketchUp session ID") }
+        read_endpoint(dir, "$target.json")
+    }
+    let .Some(ep) = selected else { return error("SketchUp session unavailable. Open the model with the local bridge enabled.") }
+    let frame = std.bytes.Bytes.new()
+    frame.push_str("{\"token\":\"${ep.token}\",\"session\":\"${ep.session}\",")
+    frame.push_str(request[1..request.len()])
+    frame.push_byte('\n')
+    if frame.len() > LIMIT { return error("Bridge request exceeds 4 MiB") }
+    let retry = action == "status" || action == "preview" || action == "receipt"
+    let reply = Pool.exchange(ep.session, ep.port, frame, retry)
+    if reply.contains(ep.token) { return error("Unexpected bridge reply") }
+    reply
+}
+
+priv struct Socket {
+    priv session: str
+    priv port: u16
+    priv fd: std.os.Fd
+}
+
+priv fn close_socket(move s: Socket) needs { std.sys.Net } {
+    let Socket { fd, .. } = move s
+    std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn close_idle(move idle: std.sync.Mutex<Vec<Socket>>) needs { std.sys.Net } {
+    let sockets = std.sync.Mutex.into_inner(move idle)
+    sockets.drain_with { move socket => close_socket(move socket) }
+}
+
+priv fn checkout(idle: std.sync.Mutex<Vec<Socket>>, session: str, port: u16) -> Option<Socket> {
+    idle.with { mut sockets =>
+        for i in 0..sockets.len() {
+            if sockets[i].port == port && sockets[i].session == session {
+                return (try sockets.swap_remove(i)).ok()
+            }
+        }
+        .None
+    }
+}
+
+priv fn park(idle: std.sync.Mutex<Vec<Socket>>, move socket: Socket) needs { std.sys.Net } {
+    let slot: Option<Socket> = .Some(move socket)
+    idle.with { mut sockets =>
+        if sockets.len() < 8 {
+            if std.mem.replace(mut slot, .None) is .Some(s) { sockets.push_linear(move s) }
+        }
+    }
+    match move slot { .Some(s) => { close_socket(move s) }, .None => () }
+}
+
+priv fn wait_ready(fd: std.os.Fd, interest: std.sys.Interest, deadline: u64) -> bool needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut p) }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, interest)?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        if std.sys.Poll.wait(mut p, mut events, .Some(deadline - now))? > 0 { return true }
+    }
+}
+
+priv fn reply_valid(raw: str, session: str) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(raw)
+    if c.field("ok")?.as_bool()? && c.field("session")?.as_str()? != session { return false }
+    c.skip_value()?
+    c.at_end()
+}
+
+priv fn round_trip(socket: Socket, frame: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let end_send = std.sys.Clock.now() + 8_000_000_000
+    let sent: u64 = 0
+    while sent < frame.len() {
+        let n = std.sys.Net.send_from(socket.fd, frame, sent) catch {
+            e => {
+                if !(e.kind is .WouldBlock) { fail e }
+                if !wait_ready(socket.fd, std.sys.Interest.of(.Writable), end_send)? { return "" }
+                continue
+            }
+        }
+        if n == 0 { return "" }
+        sent += n
+    }
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+    let rx = std.bytes.Bytes.new()
+    while rx.len() < LIMIT {
+        if std.sys.Clock.now() >= deadline { return "" }
+        let start = rx.len()
+        let n = std.sys.Net.recv_upto(socket.fd, mut rx, std.num.min(65_536, LIMIT - start)) catch {
+            e => {
+                if !(e.kind is .WouldBlock) { fail e }
+                if !wait_ready(socket.fd, std.sys.Interest.of(.Readable), deadline)? { return "" }
+                continue
+            }
+        }
+        if n == 0 { return "" }
+        let bytes = rx.view_of()
+        for i in start..rx.len() {
+            if bytes[i] == '\n' {
+                if i + 1 != rx.len() { return "" }
+                let raw = std.text.from_utf8_slice(bytes[0..i]) ?? ""
+                if !(reply_valid(raw, socket.session) ?? false) { return "" }
+                return raw
+            }
+        }
+    }
+    ""
+}
+
+priv fn connect(session: str, port: u16) -> Socket needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    errdefer { let _ = try std.sys.Net.close(move fd) }
+    std.sys.Net.set_nonblocking(fd, true)?
+    Socket { session: session.clone(), port, fd: move fd }
+}
+
+pub layer Pool.Live: Pool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let idle: std.sync.Mutex<Vec<Socket>> = std.sync.Mutex.new<Vec<Socket>>(Vec.new_linear<Socket>())
+    defer close_idle(move idle)
+
+    fn exchange(session: str, port: u16, frame: std.bytes.Bytes, retry: bool) -> str {
+        let saved = checkout(idle, session, port)
+        let reused = saved.is_some()
+        let socket = match move saved {
+            .Some(s) => move s,
+            .None => connect(session, port) catch { std.sys.IoError { .. } => return error("Cannot connect to SketchUp on loopback") },
+        }
+        let reply = round_trip(socket, frame) ?? ""
+        if !reply.is_empty() {
+            park(idle, move socket)
+            return reply
+        }
+        close_socket(move socket)
+        if reused && retry {
+            let fresh = connect(session, port) catch { std.sys.IoError { .. } => return error("Cannot reconnect to SketchUp on loopback") }
+            let response = round_trip(fresh, frame) ?? ""
+            if !response.is_empty() {
+                park(idle, move fresh)
+                return response
+            }
+            close_socket(move fresh)
+        }
+        error("Bridge disconnected, timed out or sent an invalid frame. Check the receipt before retrying an edit.")
+    }
+}

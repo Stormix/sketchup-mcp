@@ -1,0 +1,202 @@
+namespace skp.architecture
+
+@derive(std.Json)
+priv struct Mesh {
+    op: str = "mesh"
+    name: str
+    vertices: Vec<Vec<f64>> = []
+    faces: Vec<Vec<u64>> = []
+}
+
+priv fn shell(name: str, ring: Vec<Vec<f64>>, dx: f64, dy: f64, dz: f64) -> Mesh {
+    let m = Mesh { name: name.clone() }
+    let n = ring.len()
+    let front: Vec<u64> = []
+    let back: Vec<u64> = []
+    for i in 0..n {
+        let p = ring[i]
+        m.vertices.push(p.clone())
+        m.vertices.push([p[0] + dx, p[1] + dy, p[2] + dz])
+        let a = 2 * i
+        let b = 2 * ((i + 1) % n)
+        front.push(a)
+        back.push(2 * n - a - 1)
+        m.faces.push([b, a, a + 1, b + 1])
+    }
+    m.faces.push(move front)
+    m.faces.push(move back)
+    move m
+}
+
+priv fn block(name: str, x: f64, y: f64, z: f64, w: f64, d: f64, h: f64) -> Mesh {
+    shell(name, [[x, y, z], [x + w, y, z], [x + w, y, z + h], [x, y, z + h]], 0.0, d, 0.0)
+}
+
+priv fn sort_cuts(mut cuts: Vec<f64>) fails { Invalid } {
+    cuts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for i in 1..cuts.len() {
+        if cuts[i] - cuts[i - 1] < 0.1 {
+            fail Invalid { error: "Opening edges must coincide or differ by at least 0.1 mm" }
+        }
+    }
+}
+
+priv fn exposed(mut m: Mesh, a: u64, b: u64) {
+    m.faces.push([b, a, a + 1, b + 1])
+}
+
+// Tile both skins on the same grid so even staggered openings share complete edges.
+priv fn wall_shell(length: f64, height: f64, depth: f64, holes: Vec<Aperture>) -> Mesh fails { Invalid } {
+    let xs: Vec<f64> = [0.0, length]
+    let zs: Vec<f64> = [0.0, height]
+    for hole in holes {
+        for x in [hole.x, hole.x + hole.width] {
+            if !xs.contains(x) { xs.push(x) }
+        }
+        for z in [hole.sill, hole.sill + hole.height] {
+            if !zs.contains(z) { zs.push(z) }
+        }
+    }
+    sort_cuts(mut xs)?
+    sort_cuts(mut zs)?
+    let nx = xs.len() - 1
+    let nz = zs.len() - 1
+    let solid: Vec<bool> = []
+    for j in 0..nz {
+        for i in 0..nx {
+            let x = (xs[i] + xs[i+1]) * 0.5
+            let z = (zs[j] + zs[j+1]) * 0.5
+            let present = true
+            for h in holes {
+                if x > h.x && x < h.x + h.width && z > h.sill && z < h.sill + h.height {
+                    present = false
+                }
+            }
+            solid.push(present)
+        }
+    }
+    let m = Mesh { name: "wall" }
+    let nodes: Vec<u64> = []
+    for j in 0..=nz {
+        for i in 0..=nx {
+            let k = j * nx + i
+            nodes.push(m.vertices.len())
+            if (i < nx && j < nz && solid[k]) || (i > 0 && j < nz && solid[k - 1]) ||
+                (j > 0 && i < nx && solid[k - nx]) || (i > 0 && j > 0 && solid[k - nx - 1]) {
+                m.vertices.push([xs[i], 0.0, zs[j]])
+                m.vertices.push([xs[i], depth, zs[j]])
+            }
+        }
+    }
+    for j in 0..nz {
+        for i in 0..nx {
+            let k = j * nx + i
+            if !solid[k] { continue }
+            let p = j * (nx + 1) + i
+            let a = nodes[p]
+            let b = nodes[p+1]
+            let c = nodes[p+nx+2]
+            let d = nodes[p+nx+1]
+            m.faces.push([a, b, c, d])
+            m.faces.push([d+1, c+1, b+1, a+1])
+            if j == 0 || !solid[k - nx] { exposed(mut m, a, b) }
+            if i + 1 == nx || !solid[k + 1] { exposed(mut m, b, c) }
+            if j + 1 == nz || !solid[k + nx] { exposed(mut m, c, d) }
+            if i == 0 || !solid[k - 1] { exposed(mut m, d, a) }
+        }
+    }
+    move m
+}
+
+priv fn staircase(width: f64, run: f64, rise: f64, steps: u64) -> Mesh fails { Invalid } {
+    if steps < 2 || steps > 128 || run < steps.to_f64() || rise < steps.to_f64() {
+        fail Invalid { error: "stairs requires 2 to 128 steps and at least 1 mm rise and run per step" }
+    }
+    let outline: Vec<Vec<f64>> = [[0.0, 0.0, 0.0], [run, 0.0, 0.0]]
+    for i in 0..steps {
+        let n = (steps - i).to_f64()
+        let z = rise * n / steps.to_f64()
+        outline.push([run * n / steps.to_f64(), 0.0, z])
+        outline.push([run * (n - 1.0) / steps.to_f64(), 0.0, z])
+    }
+    shell("stairs", outline, 0.0, width, 0.0)
+}
+
+priv fn round_column(radius: f64, height: f64, segments: u64) -> Mesh fails { Invalid } {
+    if segments < 6 || segments > 128 || radius * 6.0 < 0.1 * segments.to_f64() {
+        fail Invalid { error: "Round columns need 6 to 128 segments with edges at least 0.1 mm" }
+    }
+    let ring: Vec<Vec<f64>> = []
+    for i in 0..segments {
+        let (s, c) = std.f64.sin_cos(-6.283185307179586 * i.to_f64() / segments.to_f64())
+        ring.push([radius * c, radius * s, 0.0])
+    }
+    shell("column", ring, 0.0, 0.0, height)
+}
+
+priv fn roof_panels(w: f64, d: f64, rise: f64, t: f64) -> Vec<Mesh> {
+    let x = 0.5 * w
+    let left: Vec<Vec<f64>> = [[0.0,0.0,0.0], [x,0.0,rise], [x,0.0,rise+t], [0.0,0.0,t]]
+    let right: Vec<Vec<f64>> = [[x,0.0,rise], [w,0.0,0.0], [w,0.0,t], [x,0.0,rise+t]]
+    [shell("Left slope", left, 0.0, d, 0.0), shell("Right slope", right, 0.0, d, 0.0)]
+}
+
+priv fn railing(length: f64, height: f64, t: f64, posts: u64) -> Vec<Mesh> fails { Invalid } {
+    if posts < 2 || posts > 128 || t * posts.to_f64() >= length || height <= 3.0 * t {
+        fail Invalid { error: "railing needs 2 to 128 distinct posts and height over three rail thicknesses" }
+    }
+    let parts: Vec<Mesh> = [block("Handrail", 0.0, 0.0, height-t, length, t, t)]
+    for i in 0..posts {
+        let x = (length - t) * i.to_f64() / (posts-1).to_f64()
+        parts.push(block("Post", x, 0.0, 0.0, t, t, height-t))
+    }
+    move parts
+}
+
+priv fn furnishing(style: str, w: f64, d: f64, h: f64) -> Vec<Mesh> fails { Invalid } {
+    if w < 50.0 || d < 50.0 || h < 50.0 {
+        fail Invalid { error: "Furniture dimensions must be at least 50 mm" }
+    }
+    let parts: Vec<Mesh> = []
+    match style {
+        "chair" | "table" | "desk" => {
+            let top = if style == "chair" { h * 0.52 } else { h }
+            let t = h * 0.05
+            for x in [0.03*w, 0.89*w] {
+                for y in [0.03*d, 0.89*d] {
+                    parts.push(block("Leg", x, y, 0.0, w*0.08, d*0.08, top-t))
+                }
+            }
+            parts.push(block("Top", 0.0, 0.0, top-t, w, d, t))
+            if style == "chair" {
+                parts.push(block("Back", 0.0, 0.92*d, top, w, 0.08*d, h-top))
+            }
+        },
+        "bed" | "sofa" => {
+            parts.push(block("Base", 0.0, 0.0, 0.0, w, d, h*0.25))
+            parts.push(block("Back", 0.0, d*0.9, h*0.25, w, d*0.1, h*0.75))
+            let side = if style == "sofa" { w * 0.1 } else { 0.0 }
+            if style == "sofa" {
+                for x in [0.0f64, w-side] {
+                    parts.push(block("Arm", x, 0.0, h*0.25, side, d*0.9, h*0.45))
+                }
+            }
+            parts.push(block("Cushion", side, 0.0, h*0.25, w-2.0*side, d*0.9, h*0.25))
+        },
+        "cabinet" | "shelf" | "counter" => {
+            for x in [0.0f64, w*0.95] {
+                parts.push(block("Side", x, d*0.05, 0.0, w*0.05, d*0.95, h))
+            }
+            for z in [0.0f64, h*0.48, h*0.96] {
+                parts.push(block("Shelf", w*0.05, d*0.05, z, w*0.9, d*0.95, h*0.04))
+            }
+            if style != "shelf" {
+                for x in [w*0.01, w*0.51] {
+                    parts.push(block("Door", x, 0.0, 0.0, w*0.48, d*0.05, h))
+                }
+            }
+        },
+        _ => fail Invalid { error: "Choose table, desk, chair, sofa, bed, cabinet, counter or shelf" },
+    }
+    move parts
+}

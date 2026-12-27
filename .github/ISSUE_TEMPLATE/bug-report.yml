@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a crash, a wrong edit or other broken behavior.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report one problem per issue. For security problems, follow the [private reporting guide](https://github.com/Stormix/sketchup-mcp/blob/main/SECURITY.md).
+        Remove secrets and private models from anything you attach.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem occur?
+      options:
+        - Installing, updating or removing
+        - Connecting the AI app
+        - Reading or measuring a model
+        - Editing a model
+        - Drawings, import or export
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SketchUp MCP version
+      description: Windows Settings › Apps › Installed apps shows it.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: SketchUp version and AI app
+      placeholder: SketchUp 2026, Claude Desktop
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: Include what you asked the AI app, if that matters.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact error text. Screenshots help.
+    validations:
+      required: true

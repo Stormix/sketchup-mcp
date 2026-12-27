@@ -1,0 +1,39 @@
+namespace skp.transport
+
+priv fn test_endpoint() -> Endpoint {
+    Endpoint {
+        session: "0123456789abcdef0123456789abcdef"
+        token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        pid: 123
+        port: 47000
+        build: "synthetic"
+        ruby: "3.4.9"
+    }
+}
+
+test "discovery requires an exact session filename, random token shape and valid listener" {
+    let ep = test_endpoint()
+    let filename = "${ep.session}.json"
+    assert valid(ep, filename)
+    assert !valid(ep, "../$filename")
+    assert !valid(ep, "wrong.json")
+    assert !valid(Endpoint { token: "", ..test_endpoint() }, filename)
+    assert !valid(Endpoint { port: 0, ..test_endpoint() }, filename)
+    assert !valid(Endpoint { build: ep.token.clone(), ..test_endpoint() }, filename)
+    assert !hex("../a", 4)
+}
+
+test "transport rejects caller credentials and extra JSON documents" {
+    assert request_action(r#"{"action":"apply","agent":"worker"}"#)? == "apply"
+    assert request_action(r#"{"action":"apply","token":"override"}"#)?.is_empty()
+    assert request_action(r#"{"action":"query","session":"override"}"#)?.is_empty()
+    assert (request_action(r#"{"action":"query"}{}"#) ?? "").is_empty()
+}
+
+test "successful host responses must belong to the chosen session" {
+    assert reply_valid(r#"{"ok":true,"session":"a"}"#, "a")?
+    assert !reply_valid(r#"{"ok":true,"session":"b"}"#, "a")?
+    assert !(reply_valid(r#"{"ok":true}"#, "a") ?? false)
+    assert !(reply_valid(r#"{"ok":true,"session":"a"}{}"#, "a") ?? false)
+    assert reply_valid(r#"{"ok":false,"error":"cancelled"}"#, "a")?
+}

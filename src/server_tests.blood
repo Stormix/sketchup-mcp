@@ -1,0 +1,16 @@
+namespace skp
+
+test "MCP catalog and typed wall edit integrate" {
+    let c = catalog()?
+    let session = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.1.0"), move c)?
+    assert session.in_flight_len() == 0
+    let args = r#"{"mode":"apply","session":"deadbeef","id":"wall-1","revision":0,"ops":[{"op":"wall","length":3600,"height":2700,"thickness":150,"openings":[{"width":1000,"height":2100}]}]}"#
+    assert skp.schema.check(args, tool_schema("sketchup_edit")) == ""
+    let ops = field(parse(args), "ops")
+    let plans = parse(compiled(ops, 512))
+    assert plans.is_array()
+    assert string(plans.at(0)?, "op") == "mesh"
+    assert tool_result(problem("oops")).is_error()
+    assert !tool_result(skp.schema.search("wall")).is_error()
+    assert !skp.schema.check(r#"{"ops":[]}"#, tool_schema("sketchup_query")).is_empty()
+}

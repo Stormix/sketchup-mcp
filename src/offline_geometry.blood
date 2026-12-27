@@ -1,0 +1,161 @@
+namespace skp.offline
+
+priv struct Geometry {
+    priv xyz: Vec<f64> = []
+    priv loops: Vec<u64> = []
+}
+
+priv fn check_point(p: Vec<f64>) fails { Problem } {
+    if p.len() != 3 { fail problem("Expected XYZ coordinates") }
+    for value in p {
+        if !value.is_finite() || value.abs() > 100_000_000.0 {
+            fail problem("Coordinate outside supported mm range")
+        }
+    }
+}
+
+priv fn matrix_in_inches(op: std.json.Cursor) -> Vec<f64> fails { std.json.Bad, Problem } {
+    let .Some(value) = op.get_field("matrix")? else { return [] }
+    let matrix = value.decode<Vec<f64>>()?
+    if matrix.len() != 16 || matrix[3] != 0.0 || matrix[7] != 0.0 || matrix[11] != 0.0 || matrix[15] != 1.0 {
+        fail problem("Expected an affine column-major 4x4 transformation")
+    }
+    for v in matrix {
+        if !v.is_finite() { fail problem("Non-finite transformation") }
+    }
+    for i in 12..15 { matrix[i] /= 25.4 }
+    matrix
+}
+
+priv fn extrusion(points: Vec<Vec<f64>>, height: f64, mut mesh: Geometry) fails { Problem } {
+    let n = points.len()
+    let x = 0.0
+    let y = 0.0
+    let z = 0.0
+    for i in 0..n {
+        let j = (i + 1) % n
+        x += (points[i][1] - points[j][1]) * (points[i][2] + points[j][2])
+        y += (points[i][2] - points[j][2]) * (points[i][0] + points[j][0])
+        z += (points[i][0] - points[j][0]) * (points[i][1] + points[j][1])
+    }
+    let norm = (x*x + y*y + z*z).sqrt()
+    if norm < 0.000001 || !height.is_finite() || height.abs() > 100_000_000.0 {
+        fail problem("Invalid extrusion height or degenerate profile")
+    }
+    let step = height / norm
+    for p in points {
+        mesh.xyz.push((p[0] + x * step) / 25.4)
+        mesh.xyz.push((p[1] + y * step) / 25.4)
+        mesh.xyz.push((p[2] + z * step) / 25.4)
+    }
+    mesh.loops.push(n)
+    for i in 0..n { mesh.loops.push(if height > 0.0 { n - i - 1 } else { i }) }
+    mesh.loops.push(n)
+    for i in 0..n { mesh.loops.push(if height > 0.0 { n + i } else { 2 * n - i - 1 }) }
+    for i in 0..n {
+        let j = (i + 1) % n
+        let a = if height > 0.0 { i } else { j }
+        let b = if height > 0.0 { j } else { i }
+        mesh.loops.push(4)
+        mesh.loops.push(a)
+        mesh.loops.push(b)
+        mesh.loops.push(b + n)
+        mesh.loops.push(a + n)
+    }
+}
+
+priv fn rectangle(op: std.json.Cursor) -> (Vec<Vec<f64>>, f64) fails { Problem, std.json.Bad } {
+    let origin: Vec<f64> = match op.get_field("origin")? {
+        .Some(value) => value.decode<Vec<f64>>()?,
+        .None => [0.0, 0.0, 0.0],
+    }
+    let size = op.field("size")?.decode<Vec<f64>>()?
+    check_point(origin)?
+    check_point(size)?
+    for v in size {
+        if v < 0.0254 { fail problem("Box dimensions must be at least 0.0254 mm") }
+    }
+    let x = origin[0]
+    let y = origin[1]
+    let z = origin[2]
+    let right = x + size[0]
+    let rear = y + size[1]
+    ([[x,y,z], [right,y,z], [right,rear,z], [x,rear,z]], size[2])
+}
+
+priv fn geometry(op: std.json.Cursor, kind: str) -> Geometry fails { Problem, std.json.Bad } {
+    let mesh = Geometry {}
+    let (points, height): (Vec<Vec<f64>>, f64) = match kind {
+        "mesh" => (op.field("vertices")?.decode<Vec<Vec<f64>>>()?, 0.0),
+        "box" => rectangle(op)?,
+        "profile" => (op.field("points")?.decode<Vec<Vec<f64>>>()?, op.f64_or("height", 0.0)?),
+        "curve" => (op.field("points")?.decode<Vec<Vec<f64>>>()?, 0.0),
+        _ => fail problem("Offline generation cannot build $kind. Supply a planned mesh or use a live SketchUp host."),
+    }
+    let n = points.len()
+    if n < 2 || (kind != "curve" && n < 3) { fail problem("Insufficient vertices") }
+    for point in points {
+        check_point(point)?
+        for v in point { mesh.xyz.push(v / 25.4) }
+    }
+    if kind == "mesh" {
+        let faces = op.field("faces")?
+        while faces.next_elem()? is .Some(face) {
+            let indices = face.decode<Vec<u64>>()?
+            if indices.len() < 3 { fail problem("A face needs three or more vertices") }
+            mesh.loops.push(indices.len())
+            let seen = Set.new<u64>()
+            for index in indices {
+                if index >= n || !seen.insert(index) { fail problem("Invalid or repeated mesh vertex index") }
+                mesh.loops.push(index)
+            }
+        }
+        if mesh.loops.is_empty() { fail problem("Mesh requires faces") }
+    } else if kind == "curve" {
+        let closed = op.bool_or("closed", false)?
+        if closed && n < 3 { fail problem("A closed curve needs three or more vertices") }
+        let count = if closed { n } else { n - 1 }
+        for i in 0..count {
+            mesh.loops.push(2)
+            mesh.loops.push(i)
+            mesh.loops.push((i + 1) % n)
+        }
+    } else if height == 0.0 {
+        mesh.loops.push(n)
+        for i in 0..n { mesh.loops.push(i) }
+    } else {
+        extrusion(points, height, mut mesh)?
+    }
+    mesh
+}
+
+priv fn emit_groups(items: std.json.Cursor, depth: u64, mut total: u64) needs { Sdk } fails { Problem, std.json.Bad } {
+    if depth >= 16 { fail problem("Assembly nesting exceeds 16 levels") }
+    let ops = items
+    let start = total
+    while ops.next_elem()? is .Some(op) {
+        total += 1
+        if total > 16384 { fail problem("Offline model exceeds 16384 groups") }
+        let kind = op.field("op")?.as_str()?
+        if op.get_field("path")?.is_some() || op.bool_or("native", false)? {
+            fail problem("Live targets and native procedures cannot be regenerated offline")
+        }
+        let name = op.str_or("name", op.str_or("id", kind)?)?
+        let label = op.str_or("tag", "")?
+        let tag = if label == "Untagged" || label == "Layer0" { "" } else { label }
+        let material = op.str_or("material", "")?
+        let transform = matrix_in_inches(op)?
+        let parameters = match op.get_field("parameters")? {
+            .Some(value) => std.text.from_utf8_slice(value.raw()?) ?? "",
+            .None => "",
+        }
+        if Sdk.group(depth, name, tag, material, transform, parameters) != 0 { fail sdk_error() }
+        if kind == "assembly" {
+            emit_groups(op.field("parts")?, depth + 1, mut total)?
+        } else {
+            let mesh = geometry(op, kind)?
+            if Sdk.fill(depth, mesh.xyz, mesh.loops) != 0 { fail sdk_error() }
+        }
+    }
+    if total == start { fail problem("Empty offline model or assembly") }
+}

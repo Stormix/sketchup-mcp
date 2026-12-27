@@ -1,0 +1,41 @@
+[
+  {
+    "op": "report",
+    "action": "analyze",
+    "description": "Quantity takeoff by room, tag and component material. Count placed parts and loose geometry. Return measured faces, edge length in m, surface and front areas in m² and solid volume in m³. Separate surface_m2_by_material includes per-face finishes. Set csv for a spreadsheet table in the response.",
+    "properties": {
+      "csv": {"type":"boolean"}
+    },
+    "required": []
+  },
+  {
+    "op": "check",
+    "action": "analyze",
+    "description": "Check measured geometry against intended dimensions, areas, volumes, openings and scale by persistent path. Check managed wall parameters automatically. Find broken solids, duplicate faces and collisions. Box overlaps are exact for filled boxes and candidates otherwise. Suggestions never modify the model. Default tolerances are 0.1 mm, 0.0001 m² and 0.000001 m³.",
+    "properties": {
+      "intent": {
+        "type":"array","maxItems":4096,
+        "items":{
+          "type":"object","additionalProperties":false,
+          "properties":{
+            "path":{"type":"string","minLength":1,"maxLength":1024},
+            "dimensions_mm":{"type":"array","items":{"type":"number","minimum":0},"minItems":3,"maxItems":3},
+            "scale":{"type":"array","items":{"type":"number","minimum":0},"minItems":3,"maxItems":3},
+            "area_m2":{"type":"number","minimum":0},
+            "net_front_area_m2":{"type":"number","minimum":0},
+            "volume_m3":{"type":"number","minimum":0},
+            "opening_count":{"type":"integer","minimum":0,"maximum":1000000},
+            "solid":{"type":"boolean"}
+          },
+          "required":["path"]
+        }
+      },
+      "tolerance_mm":{"type":"number","minimum":0},
+      "tolerance_m2":{"type":"number","minimum":0},
+      "tolerance_m3":{"type":"number","minimum":0},
+      "collisions":{"type":"boolean"},
+      "max_findings":{"type":"integer","minimum":1,"maximum":1000}
+    },
+    "required":[]
+  }
+]

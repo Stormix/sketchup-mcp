@@ -1,0 +1,44 @@
+namespace skp
+
+test "Modern discovery, progress and structured errors share one MCP stream" {
+    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.1.0"), catalog()?)?
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":7}"#
+    let _ = m.feed("{\"jsonrpc\":\"2.0\",\"method\":\"server/discover\",\"id\":1,\"params\":{$meta}}")
+    let discovery = m.take_outbound()
+    assert discovery.len() == 1
+    let response = parse(discovery[0].bytes.to_str()?)
+    assert string(field(response, "result"), "resultType") == "complete"
+    let line = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":2,\"params\":{$meta,\"name\":\"sketchup_query\",\"arguments\":{\"ops\":[]}}}"
+    let .Some(.CallTool(call)) = m.feed(line) else { assert false; return }
+    let issue = skp.schema.check(call.arguments_raw, tool_schema(call.name))
+    assert !issue.is_empty()
+    progress(mut m, call.id, 1.0, "Received")
+    assert m.reply_tool(call.id, tool_result(problem(issue))) == .Queued
+    let replies = m.take_outbound()
+    assert replies.len() == 2
+    assert string(parse(replies[0].bytes.to_str()?), "method") == "notifications/progress"
+    let result = field(parse(replies[1].bytes.to_str()?), "result")
+    assert field(result, "isError") == .Bool(true)
+    assert string(field(result, "structuredContent"), "error") == issue
+}
+
+test "2025 initialization, in-flight cancellation and duplicate result suppression" {
+    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.1.0"), catalog()?)?
+    let _ = m.feed(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tester","version":"1"}}}"#)
+    let reply = m.take_outbound()
+    assert reply.len() == 1
+    assert string(field(parse(reply[0].bytes.to_str()?), "result"), "protocolVersion") == "2025-06-18"
+    let _ = m.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    let .Some(.CallTool(call)) = m.feed(r#"{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"sketchup_session","arguments":{"action":"list"}}}"#) else { assert false; return }
+    let _ = m.feed(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"#)
+    assert m.reply_tool(call.id, tool_result(r#"{"sessions":[]}"#)) == .Cancelled
+    assert m.in_flight_len() == 0
+}
+
+test "Operation validation rejects an entire batch before any model write" {
+    let ops = parse(r#"[{"op":"box","size":[500,500,500]},{"op":"query"}]"#)
+    assert parse(compiled(ops, 512)).get_view("error").is_some()
+    let wall = parse(r#"[{"op":"wall","length":3000,"thickness":150,"height":2700,"openings":[{"width":4000,"height":2100}]}]"#)
+    assert parse(compiled(wall, 512)).get_view("error").is_some()
+    assert skp.schema.check(r#"{"session":"test","mode":"preview","ops":[{"op":"box","size":[2,2,2]}]}"#, tool_schema("sketchup_edit")) == ""
+}

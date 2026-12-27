@@ -1,0 +1,328 @@
+namespace skp.architecture
+
+@derive(std.Json)
+priv struct Invalid { priv error: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Aperture {
+    priv id: str = ""
+    priv kind: str = "opening"
+    priv width: f64
+    priv height: f64
+    priv x: f64 = -1.0
+    priv sill: f64 = 0.0
+    @std.Json(omit_empty: true)
+    priv material: str = ""
+    @std.Json(omit_empty: true)
+    priv panel_path: str = ""
+}
+
+@derive(std.Json)
+priv struct Parameters {
+    priv kind: str
+    priv id: str = ""
+    priv room: str = ""
+    priv storey: str = ""
+    priv follows_storey: bool = false
+    priv origin: Vec<f64> = []
+    priv angle: f64 = 0.0
+    priv height: f64 = 0.0
+    priv thickness: f64 = 0.0
+    priv length: f64 = 0.0
+    priv width: f64 = 0.0
+    priv depth: f64 = 0.0
+    priv radius: f64 = 0.0
+    priv steps: u64 = 0
+    priv posts: u64 = 0
+    priv segments: u64 = 0
+    @std.Json(omit_empty: true)
+    priv style: str = ""
+    @std.Json(omit_empty: true)
+    priv wall_id: str = ""
+    @std.Json(omit_empty: true)
+    priv opening_id: str = ""
+    @std.Json(omit_empty: true)
+    priv front_m2: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    priv volume_m3: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    priv openings: Vec<Aperture> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Request {
+    priv op: str
+    priv id: str = ""
+    priv name: str = ""
+    priv path: str = ""
+    priv paths: Map<str, str> = Map.new()
+    priv tag: str = ""
+    priv material: str = ""
+    priv room: str = ""
+    priv storey: str = ""
+    priv definition_key: str = ""
+    priv origin: Vec<f64> = []
+    priv start: Vec<f64> = []
+    @std.Json(rename: "end")
+    priv finish: Vec<f64> = []
+    priv angle: Option<f64> = .None
+    priv height: Option<f64> = .None
+    priv thickness: f64 = 0.0
+    priv length: f64 = 0.0
+    priv width: f64 = 0.0
+    priv depth: f64 = 0.0
+    priv radius: f64 = 0.0
+    priv slab: f64 = 150.0
+    priv steps: u64 = 0
+    priv posts: u64 = 0
+    priv segments: u64 = 24
+    priv style: str = ""
+    priv openings: Vec<Aperture> = []
+    priv wall: Option<Parameters> = .None
+    priv opening_id: str = ""
+    priv panel_path: str = ""
+    priv x: f64 = -1.0
+    priv sill: f64 = 0.0
+    priv elements: Vec<std.json.Value> = []
+    priv members: Vec<Member> = []
+}
+
+@derive(std.Json)
+priv struct Member {
+    priv path: str
+    priv parameters: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Command {
+    priv op: str = "mesh"
+    priv parameters: Parameters
+    @std.Json(omit_empty: true)
+    priv id: str = ""
+    @std.Json(omit_empty: true)
+    priv path: str = ""
+    @std.Json(omit_empty: true)
+    priv name: str = ""
+    @std.Json(omit_empty: true)
+    priv material: str = ""
+    @std.Json(omit_empty: true)
+    priv tag: str = ""
+    @std.Json(omit_empty: true)
+    priv definition_key: str = ""
+    @std.Json(omit_empty: true)
+    priv matrix: Vec<f64> = []
+    @std.Json(omit_empty: true)
+    priv vertices: Vec<Vec<f64>> = []
+    @std.Json(omit_empty: true)
+    priv faces: Vec<Vec<u64>> = []
+    @std.Json(omit_empty: true)
+    priv parts: Vec<Mesh> = []
+}
+
+priv struct Batch {
+    priv bytes: u64 = 0
+    priv ops: Vec<str> = []
+    priv paths: Set<str> = Set.new()
+    priv ids: Set<str> = Set.new()
+}
+
+priv fn emit(mut batch: Batch, cmd: Command) fails { Invalid } {
+    if !cmd.id.is_empty() && !batch.ids.insert(cmd.id.clone()) {
+        fail Invalid { error: "Duplicate linked id in one design" }
+    }
+    if !cmd.path.is_empty() && !batch.paths.insert(cmd.path.clone()) {
+        fail Invalid { error: "Two design elements target the same persistent path" }
+    }
+    let encoded = std.json.encode(cmd)
+    batch.bytes += encoded.len()
+    if batch.ops.len() >= 512 || batch.bytes > 3_900_000 {
+        fail Invalid { error: "Design exceeds one batch. Split into smaller storeys." }
+    }
+    batch.ops.push(move encoded)
+}
+
+priv fn dimension(value: f64, field: str) -> f64 fails { Invalid } {
+    if !(value >= 0.1 && value <= 100_000_000.0) {
+        fail Invalid { error: "$field must be between 0.1 and 100000000 mm" }
+    }
+    value
+}
+
+priv fn point(v: Vec<f64>) fails { Invalid } {
+    if v.len() != 3 { fail Invalid { error: "Expected [x,y,z] in mm" } }
+    for x in v {
+        if !(x.abs() <= 100_000_000.0) { fail Invalid { error: "Coordinate exceeds 100000000 mm" } }
+    }
+}
+
+priv fn offset(v: Vec<f64>, base: Vec<f64>) -> Vec<f64> fails { Invalid } {
+    if v.is_empty() { return base.clone() }
+    point(v)?
+    let result: Vec<f64> = [base[0] + v[0], base[1] + v[1], base[2] + v[2]]
+    point(result)?
+    move result
+}
+
+priv fn matrix(origin: Vec<f64>, angle: f64) -> Vec<f64> fails { Invalid } {
+    point(origin)?
+    if !(angle.abs() <= 360_360.0) { fail Invalid { error: "Invalid rotation in degrees" } }
+    let (s, c) = std.f64.sin_cos(angle * 0.017453292519943295)
+    [c,s,0.0,0.0, -s,c,0.0,0.0, 0.0,0.0,1.0,0.0, origin[0],origin[1],origin[2],1.0]
+}
+
+priv fn request(input: str) -> Request fails { Invalid } {
+    std.json.decode<Request>(input) catch {
+        std.json.Bad { field, expected, .. } => {
+            let key = field ?? "operation"
+            fail Invalid { error: "Invalid $key. Expected $expected" }
+        },
+    }
+}
+
+priv fn command(req: Request, base: Vec<f64>, level: str, rise: f64) -> Command fails { Invalid } {
+    if !level.is_empty() && !req.storey.is_empty() && req.storey != level {
+        fail Invalid { error: "An element cannot be linked to a different storey than its parent" }
+    }
+    let p = Parameters {
+        kind: req.op.clone(), id: req.id.clone(), room: req.room.clone(),
+        storey: if !level.is_empty() { level.clone() } else { req.storey.clone() },
+        origin: offset(req.origin, base)?, angle: req.angle ?? 0.0,
+        width: req.width, depth: req.depth, length: req.length,
+        height: req.height ?? 0.0, thickness: req.thickness,
+        steps: req.steps, posts: req.posts, radius: req.radius,
+        style: req.style.clone(), openings: req.openings.clone(),
+    }
+    if req.height.is_none() && (req.op == "wall" || req.op == "column" || req.op == "room" || req.op == "stairs") {
+        p.height = rise
+        p.follows_storey = !level.is_empty()
+    }
+    if req.op == "column" && req.radius > 0.0 { p.segments = req.segments }
+    if !req.start.is_empty() || !req.finish.is_empty() {
+        if req.op != "wall" || req.length != 0.0 || req.angle.is_some() || !req.origin.is_empty() {
+            fail Invalid { error: "Supply either start and end or length with optional origin and angle" }
+        }
+        point(req.start)?
+        point(req.finish)?
+        if req.start[2] != req.finish[2] { fail Invalid { error: "Wall endpoints must be horizontal" } }
+        let dx = req.finish[0] - req.start[0]
+        let dy = req.finish[1] - req.start[1]
+        p.origin = offset(req.start, base)?
+        p.length = std.f64.hypot(dx, dy)
+        p.angle = std.f64.atan2(dy, dx) * 57.29577951308232
+    }
+    let transform = if !req.path.is_empty() && req.origin.is_empty() && req.start.is_empty() && req.angle.is_none() {
+        Vec.new<f64>()
+    } else {
+        matrix(p.origin, p.angle)?
+    }
+    Command {
+        id: req.id.clone(), name: req.name.clone(), path: req.path.clone(),
+        material: req.material.clone(), tag: req.tag.clone(), definition_key: req.definition_key.clone(),
+        parameters: move p, matrix: move transform,
+    }
+}
+
+priv fn mesh(mut cmd: Command, move shape: Mesh) {
+    cmd.vertices = shape.vertices
+    cmd.faces = shape.faces
+}
+
+priv fn component(mut batch: Batch, move cmd: Command) fails { Invalid } {
+    let p = cmd.parameters.clone()
+    let h = p.height
+    let l = p.length
+    let t = p.thickness
+    let w = p.width
+    let d = p.depth
+    if p.kind != "floor" && p.kind != "finish" { let _ = dimension(h, "height")? }
+    match p.kind {
+        "floor" | "finish" => {
+            if p.kind == "finish" && cmd.material.is_empty() { fail Invalid { error: "finish requires material" } }
+            mesh(mut cmd, block(p.kind, 0.0, 0.0, 0.0, dimension(w, "width")?, dimension(d, "depth")?, dimension(t, "thickness")?))
+        },
+        "trim" => mesh(mut cmd, block("Trim", 0.0, 0.0, 0.0, dimension(l, "length")?, dimension(t, "thickness")?, h)),
+        "column" => {
+            if p.radius != 0.0 {
+                if w != 0.0 || d != 0.0 { fail Invalid { error: "Specify column radius or width and depth" } }
+                mesh(mut cmd, round_column(dimension(p.radius, "radius")?, h, p.segments)?)
+            } else {
+                mesh(mut cmd, block("Column", 0.0, 0.0, 0.0, dimension(w, "width")?, dimension(d, "depth")?, h))
+            }
+        },
+        "stairs" => mesh(mut cmd, staircase(dimension(w, "width")?, dimension(l, "length")?, h, p.steps)?),
+        "roof" => cmd.parts = roof_panels(dimension(w, "width")?, dimension(d, "depth")?, h, dimension(t, "thickness")?),
+        "railing" => cmd.parts = railing(dimension(l, "length")?, h, dimension(t, "thickness")?, p.posts)?,
+        "furniture" => cmd.parts = furnishing(p.style, dimension(w, "width")?, dimension(d, "depth")?, h)?,
+        _ => fail Invalid { error: "Unsupported architecture element" },
+    }
+    if !cmd.parts.is_empty() { cmd.op = "assembly" }
+    emit(mut batch, cmd)?
+}
+
+priv fn element(mut batch: Batch, req: Request, base: Vec<f64>, level: str, rise: f64) fails { Invalid } {
+    let cmd = command(req, base, level, rise)?
+    match req.op {
+        "room" => room(mut batch, move cmd, req)?,
+        "wall" => wall(mut batch, move cmd, "")?,
+        _ => component(mut batch, move cmd)?,
+    }
+}
+
+priv fn resize(mut batch: Batch, req: Request) fails { Invalid } {
+    let height = dimension(req.height ?? 0.0, "height")?
+    if req.id.is_empty() || req.members.is_empty() || req.members.len() > 512 {
+        fail Invalid { error: "Provide a storey id and 1 to 512 member rows" }
+    }
+    for member in req.members {
+        let value = member.parameters
+        if (value.get("follows_storey") ?? .Null).as_bool() != .Some(true) ||
+            (value.get("storey") ?? .Null).as_str() != .Some(req.id.clone()) { continue }
+        if member.path.is_empty() {
+            fail Invalid { error: "Each linked member needs a persistent path" }
+        }
+        let p = std.json.decode<Parameters>(value.encode()) catch {
+            _ => fail Invalid { error: "Invalid storey member parameters" },
+        }
+        if p.height == height { continue }
+        p.height = height
+        let cmd = Command { path: member.path.clone(), parameters: move p }
+        match cmd.parameters.kind {
+            "wall" => emit_wall(mut batch, mut cmd)?,
+            "column" | "stairs" => component(mut batch, move cmd)?,
+            _ => fail Invalid { error: "Unknown storey height link" },
+        }
+    }
+    if batch.ops.is_empty() { fail Invalid { error: "No linked members require that height in this storey" } }
+}
+
+priv fn expand(input: str) -> str fails { Invalid } {
+    let req = request(input)?
+    let batch = Batch {}
+    let zero: Vec<f64> = [0.0, 0.0, 0.0]
+    match req.op {
+        "opening" | "door" | "window" => edit_opening(mut batch, req)?,
+        "storey_height" => resize(mut batch, req)?,
+        "storey" => {
+            if req.id.is_empty() || req.elements.is_empty() || req.elements.len() > 128 {
+                fail Invalid { error: "storey requires an id and 1 to 128 elements" }
+            }
+            let rise = dimension(req.height ?? 0.0, "height")?
+            let base = offset(req.origin, zero)?
+            for child in req.elements {
+                let item = request(child.encode())?
+                element(mut batch, item, base, req.id, rise)?
+            }
+        },
+        _ => element(mut batch, req, zero, "", 0.0)?,
+    }
+    let result = "["
+    result.push(std.text.join(batch.ops, ","))
+    result.push("]")
+    move result
+}
+
+pub fn plan(input: str) -> str {
+    expand(input) catch { err => std.json.encode(err) }
+}

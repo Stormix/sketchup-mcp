@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Getting started with SketchUp MCP</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.55 "Segoe UI", sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.8rem; } h2 { font-size: 1.2rem; margin-top: 2.2rem; }
+  li { margin: .5rem 0; }
+  code { font: .92em Consolas, monospace; background: #8882; padding: .15em .4em; border-radius: 4px; overflow-wrap: anywhere; }
+</style>
+<h1>Getting started with SketchUp MCP</h1>
+<p>Your AI app can now look at and edit the model you have open in SketchUp.</p>
+<ol>
+  <li>Quit your AI app completely, then open it again. For Claude Desktop, right-click its icon near the clock and choose <b>Quit</b>.</li>
+  <li>Open SketchUp and a model. Practise on a copy first.</li>
+  <li>In the AI app, ask: <b>“What is in my open SketchUp model?”</b></li>
+  <li>Then try: <b>“Build a 4 by 3 metre room with a door and a window.”</b></li>
+</ol>
+<p>Press <b>Ctrl+Z</b> in SketchUp to undo a change the AI made.</p>
+
+<h2>Using T3 Code</h2>
+<p>Claude Desktop and Codex are connected for you. T3 Code needs this once:</p>
+<ol>
+  <li>Open <b>Settings</b>, find <b>MCP servers</b> and choose <b>Add server</b>.</li>
+  <li>Set <b>Name</b> to <code>sketchup</code>.</li>
+  <li>Set <b>Command</b> to <code>%SERVER%</code> and leave the arguments empty.</li>
+  <li>Choose <b>Add server</b>, then start a new thread.</li>
+</ol>
+
+<h2>If the AI cannot see SketchUp</h2>
+<ul>
+  <li>Check that SketchUp is open, then restart the AI app.</li>
+  <li>In SketchUp, choose <b>Extensions › SketchUp MCP › Start local bridge</b>.</li>
+  <li>If you installed the AI app after this, open <b>Connect AI apps</b> from the Start menu.</li>
+</ul>
+
+<h2>Updates and privacy</h2>
+<p>SketchUp checks GitHub for a new version when it starts and asks before installing. You can also choose <b>Extensions › Check for SketchUp MCP updates</b>.</p>
+<p>SketchUp MCP runs on this computer. What the AI reads from your model goes to the company behind your AI app, like anything else you type there.</p>
+</html>

@@ -1,0 +1,194 @@
+namespace skp.architecture
+
+priv fn prepare_openings(mut p: Parameters) fails { Invalid } {
+    let l = dimension(p.length, "length")?
+    let h = dimension(p.height, "height")?
+    let t = dimension(p.thickness, "thickness")?
+    if p.openings.len() > 16 { fail Invalid { error: "At most 16 openings per wall" } }
+    let area = l * h
+    let index: u64 = 0
+    for hole in mut p.openings {
+        index += 1
+        if hole.id.is_empty() { hole.id = "opening-$index" }
+        if hole.kind != "door" && hole.kind != "window" && hole.kind != "opening" {
+            fail Invalid { error: "Opening kind must be opening, door or window" }
+        }
+        let w = dimension(hole.width, "opening width")?
+        let rise = dimension(hole.height, "opening height")?
+        if hole.x == -1.0 { hole.x = (l - w) * 0.5 }
+        if hole.x < 0.1 || hole.x + w > l - 0.1 || hole.sill < 0.0 || hole.sill + rise > h - 0.1 {
+            fail Invalid { error: "Opening needs two jambs, a header, and a nonnegative sill" }
+        }
+        if hole.kind != "opening" && (w < 10.0 || rise < 10.0 || t < 1.0) {
+            fail Invalid { error: "A fitted panel needs 10 mm width and height and 1 mm wall thickness" }
+        }
+        area -= w * rise
+    }
+    for i in 0..p.openings.len() {
+        let a = p.openings[i]
+        for j in 0..i {
+            let b = p.openings[j]
+            if a.id == b.id { fail Invalid { error: "Duplicate opening id" } }
+            if a.x <= b.x + b.width && b.x <= a.x + a.width &&
+                a.sill <= b.sill + b.height && b.sill <= a.sill + a.height {
+                fail Invalid { error: "Wall openings overlap or touch" }
+            }
+        }
+    }
+    p.front_m2 = .Some(area / 1_000_000.0)
+    p.volume_m3 = .Some(area * t / 1_000_000_000.0)
+}
+
+priv fn panel(mut batch: Batch, wall_params: Parameters, hole: Aperture, reposition: bool) fails { Invalid } {
+    let depth = wall_params.thickness * 0.3
+    let y = (wall_params.thickness - depth) * 0.5
+    let w = hole.width
+    let h = hole.height
+    let x = hole.x
+    let z = hole.sill
+    let id = wall_params.id.clone()
+    if !id.is_empty() {
+        id.push("-")
+        id.push(hole.id)
+    }
+    let p = Parameters {
+        kind: hole.kind.clone(), room: wall_params.room.clone(), storey: wall_params.storey.clone(),
+        wall_id: wall_params.id.clone(), opening_id: hole.id.clone(), id: id.clone(),
+        origin: wall_params.origin.clone(), angle: wall_params.angle, width: w, depth, height: h,
+    }
+    let cmd = Command {
+        id: move id, path: hole.panel_path.clone(), material: hole.material.clone(),
+        parameters: move p,
+        matrix: if reposition || hole.panel_path.is_empty() { matrix(wall_params.origin, wall_params.angle)? } else { [] },
+    }
+    if hole.kind == "door" {
+        mesh(mut cmd, block("Door leaf", x, y, z, w, depth, h))
+    } else {
+        let t = if w < h { w * 0.05 } else { h * 0.05 }
+        cmd.op = "assembly"
+        cmd.parts = [
+            block("Left jamb", x, y, z, t, depth, h),
+            block("Right jamb", x+w-t, y, z, t, depth, h),
+            block("Sill", x+t, y, z, w-2.0*t, depth, t),
+            block("Head", x+t, y, z+h-t, w-2.0*t, depth, t),
+            block("Pane", x+t, y+0.3*depth, z+t, w-2.0*t, 0.4*depth, h-2.0*t),
+        ]
+    }
+    emit(mut batch, cmd)?
+}
+
+priv fn emit_wall(mut batch: Batch, mut cmd: Command) fails { Invalid } {
+    prepare_openings(mut cmd.parameters)?
+    let shell = wall_shell(cmd.parameters.length, cmd.parameters.height, cmd.parameters.thickness, cmd.parameters.openings)?
+    mesh(mut cmd, move shell)
+    emit(mut batch, cmd)?
+}
+
+priv fn wall(mut batch: Batch, move cmd: Command, single: str) fails { Invalid } {
+    let paths: Vec<str> = []
+    for hole in mut cmd.parameters.openings {
+        if !hole.panel_path.is_empty() && (hole.kind == "opening" || cmd.path.is_empty()) {
+            fail Invalid { error: "A panel path is only valid for a door or window on an existing wall" }
+        }
+        paths.push(hole.panel_path.clone())
+        hole.panel_path = ""
+    }
+    emit_wall(mut batch, mut cmd)?
+    for i in 0..cmd.parameters.openings.len() {
+        let hole = cmd.parameters.openings[i].clone()
+        hole.panel_path = paths[i].clone()
+        if hole.kind == "opening" || (!single.is_empty() && hole.id != single) { continue }
+        if single.is_empty() && !cmd.path.is_empty() && hole.panel_path.is_empty() {
+            fail Invalid { error: "Pass panel_path for each existing door or window when replacing a wall" }
+        }
+        panel(mut batch, cmd.parameters, hole, !cmd.matrix.is_empty())?
+    }
+}
+
+priv fn edit_opening(mut batch: Batch, req: Request) fails { Invalid } {
+    let .Some(p) = req.wall.clone() else { fail Invalid { error: "Supply current wall parameters" } }
+    if p.kind != "wall" || req.path.is_empty() || req.opening_id.is_empty() {
+        fail Invalid { error: "Supply a managed wall path, its parameters and an opening_id" }
+    }
+    if p.origin.is_empty() { p.origin = [0.0, 0.0, 0.0] }
+    let existing = false
+    let replacement = Aperture {
+        id: req.opening_id.clone(), kind: req.op.clone(), width: req.width, height: req.height ?? 0.0,
+        x: req.x, sill: req.sill, panel_path: req.panel_path.clone(), material: req.material.clone(),
+    }
+    for hole in mut p.openings {
+        if hole.id == req.opening_id {
+            if hole.kind != "opening" && hole.kind != req.op {
+                fail Invalid { error: "Remove the linked fitted panel before changing its type" }
+            }
+            if hole.kind != "opening" && req.panel_path.is_empty() {
+                fail Invalid { error: "Updating an existing door or window requires panel_path" }
+            }
+            if replacement.material.is_empty() { replacement.material = hole.material.clone() }
+            hole = replacement.clone()
+            existing = true
+        }
+    }
+    if !existing { p.openings.push(move replacement) }
+    wall(mut batch, Command { parameters: move p, path: req.path.clone() }, req.opening_id)?
+}
+
+priv fn room_member(req: Request, p: Parameters, role: str, x: f64, y: f64, z: f64, rotation: f64) -> Command fails { Invalid } {
+    let id = req.id.clone()
+    id.push("-")
+    id.push(role)
+    let target = req.paths.get_cloned(id) ?? ""
+    if req.paths.len() != 0 && target.is_empty() {
+        fail Invalid { error: "Room update is missing a persistent path for $id" }
+    }
+    let (s, c) = std.f64.sin_cos(p.angle * 0.017453292519943295)
+    let origin: Vec<f64> = [p.origin[0] + c*x - s*y, p.origin[1] + s*x + c*y, p.origin[2] + z]
+    let angle = p.angle + rotation
+    let room_name = if req.name.is_empty() { req.id.clone() } else { req.name.clone() }
+    let member = Parameters {
+        kind: if role == "floor" { "floor" } else { "wall" },
+        id: id.clone(), room: room_name, storey: p.storey.clone(), origin: origin.clone(), angle,
+        height: p.height, thickness: p.thickness, follows_storey: role != "floor" && p.follows_storey,
+    }
+    Command {
+        id: id.clone(), path: move target, name: move id,
+        tag: req.tag.clone(), material: req.material.clone(),
+        parameters: move member, matrix: matrix(origin, angle)?,
+    }
+}
+
+priv fn room(mut batch: Batch, move cmd: Command, req: Request) fails { Invalid } {
+    if req.id.is_empty() || !req.path.is_empty() {
+        fail Invalid { error: "Room needs an id. Update linked member paths with paths." }
+    }
+    if req.paths.len() != 0 && req.paths.len() != 5 {
+        fail Invalid { error: "Room updates require all four wall paths and one slab path" }
+    }
+    let p = cmd.parameters
+    let w = dimension(p.width, "width")?
+    let d = dimension(p.depth, "depth")?
+    let t = dimension(p.thickness, "thickness")?
+    let slab = dimension(req.slab, "slab")?
+    if w <= 2.0*t || d <= 2.0*t {
+        fail Invalid { error: "Room walls leave no interior" }
+    }
+    let front = room_member(req, p, "front", 0.0, 0.0, 0.0, 0.0)?
+    front.parameters.length = w
+    front.parameters.openings = p.openings.clone()
+    wall(mut batch, move front, "")?
+    let back = room_member(req, p, "back", w, d, 0.0, 180.0)?
+    back.parameters.length = w
+    wall(mut batch, move back, "")?
+    let left = room_member(req, p, "left", 0.0, d-t, 0.0, -90.0)?
+    left.parameters.length = d - 2.0*t
+    wall(mut batch, move left, "")?
+    let right = room_member(req, p, "right", w, t, 0.0, 90.0)?
+    right.parameters.length = d - 2.0*t
+    wall(mut batch, move right, "")?
+    let floor = room_member(req, p, "floor", 0.0, 0.0, -slab, 0.0)?
+    floor.parameters.width = w
+    floor.parameters.depth = d
+    floor.parameters.thickness = slab
+    floor.parameters.height = 0.0
+    component(mut batch, move floor)?
+}

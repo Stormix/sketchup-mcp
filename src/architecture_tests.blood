@@ -1,0 +1,132 @@
+namespace skp.architecture
+
+priv fn commands(input: str) -> Vec<Command> fails { std.json.Bad } {
+    let output = plan(input)
+    assert !output.starts_with("{")
+    std.json.decode<Vec<Command>>(output)?
+}
+
+priv fn check_solid(vertices: Vec<Vec<f64>>, faces: Vec<Vec<u64>>) -> (f64, f64) {
+    let edges: Map<u64, u64> = Map.new()
+    let area: f64 = 0.0
+    let volume: f64 = 0.0
+    for f in faces {
+        for i in 0..f.len() {
+            let a = f[i]
+            let b = f[(i + 1) % f.len()]
+            assert a != b && a < vertices.len() && b < vertices.len()
+            let key = a * vertices.len() + b
+            assert !edges.contains(key)
+            edges.insert(key, b * vertices.len() + a)
+        }
+        let a = vertices[f[0]]
+        for j in 2..f.len() {
+            let b = vertices[f[j-1]]
+            let c = vertices[f[j]]
+            volume += a[0]*(b[1]*c[2] - b[2]*c[1]) + a[1]*(b[2]*c[0] - b[0]*c[2]) + a[2]*(b[0]*c[1] - b[1]*c[0])
+            if a[1] == 0.0 && b[1] == 0.0 && c[1] == 0.0 {
+                area += (b[0] - a[0])*(c[2] - a[2]) - (c[0] - a[0])*(b[2] - a[2])
+            }
+        }
+    }
+    for key in edges.keys_view() {
+        let reverse = edges.get_cloned(key) ?? std.u64.MAX
+        assert edges.contains(reverse)
+    }
+    (area / 2_000_000.0, volume / 6_000_000_000.0)
+}
+
+test "managed wall and widening have expected oriented surface area and enclosed volume" {
+    let original = commands(r#"{"op":"wall","length":3600,"height":2700,"thickness":150,"openings":[{"id":"D1","width":900,"height":2100}]}"#)?
+    assert original.len() == 1
+    let first = original[0]
+    assert first.parameters.openings[0].x == 1350.0
+    let (a, v) = check_solid(first.vertices, first.faces)
+    assert a == 7.83 && v == 1.1745
+    let edit = r#"{"op":"opening","path":"77","opening_id":"D1","width":1000,"height":2100,"wall":"#
+    edit.push(std.json.encode(first.parameters))
+    edit.push("}")
+    let revised = commands(edit)?
+    let wall_cmd = revised[0]
+    assert wall_cmd.path == "77" && wall_cmd.matrix.is_empty()
+    assert wall_cmd.parameters.openings[0].x == 1300.0
+    let (front, volume) = check_solid(wall_cmd.vertices, wall_cmd.faces)
+    assert front == 7.62 && volume == 1.143
+}
+
+test "staggered windows leave closed jambs, sills and headers" {
+    let walls = commands(r#"{"op":"wall","start":[20,0,100],"end":[20,4800,100],"height":3000,"thickness":200,"openings":[{"x":200,"width":1000,"height":1200,"sill":800,"kind":"window"},{"x":1600,"width":1200,"height":1300,"sill":700},{"x":3200,"width":900,"height":2200,"kind":"door"}]}"#)?
+    assert walls.len() == 3 && walls[1].parts.len() == 5
+    assert walls[0].matrix[1] == 1.0 && walls[0].matrix[12] == 20.0
+    let (front, volume) = check_solid(walls[0].vertices, walls[0].faces)
+    assert front == 9.66 && volume == 1.932
+}
+
+test "storey links walls to a room, uses local axes and places furniture" {
+    let items = commands(r#"{"op":"storey","id":"upper","height":2700,"origin":[0,0,3100],"elements":[{"op":"room","id":"office","width":6000,"depth":4000,"thickness":150,"openings":[{"id":"D1","width":900,"height":2100,"kind":"door"}]},{"op":"furniture","style":"chair","width":460,"depth":460,"height":800,"origin":[500,600,0]},{"op":"stairs","width":900,"length":3600,"steps":15},{"op":"column","radius":150},{"op":"railing","length":3000,"posts":5,"thickness":40,"height":950},{"op":"roof","height":900,"width":6000,"depth":4000,"thickness":150,"origin":[0,0,2700]}]}"#)?
+    assert items.len() == 11
+    assert items[0].id == "office-front" && items[0].parameters.height == 2700.0
+    assert items[1].parameters.wall_id == "office-front"
+    assert items[5].matrix[14] == 2950.0 && items[6].matrix[14] == 3100.0
+    assert items[6].parts.len() == 6 && items[10].parts.len() == 2
+    for item in items {
+        assert item.parameters.storey == "upper"
+        if item.op == "mesh" {
+            let (_, volume) = check_solid(item.vertices, item.faces)
+            assert volume > 0.0
+        }
+        for part in item.parts {
+            let (_, volume) = check_solid(part.vertices, part.faces)
+            assert volume > 0.0
+        }
+    }
+}
+
+test "invalid wall and ambiguous panel edits cannot emit partial geometry" {
+    for input in [
+        r#"{"op":"wall","length":2000,"height":2500,"thickness":150,"openings":[{"width":2200,"height":1000}]}"#,
+        r#"{"op":"wall","length":2000,"height":2500,"thickness":150,"openings":[{"width":900,"height":1000},{"width":100,"height":500}]}"#,
+        r#"{"op":"wall","start":[0,0],"end":[10,0],"height":2000,"thickness":150}"#,
+        r#"{"op":"door","wall":{"kind":"wall","length":3600,"height":2700,"thickness":150,"openings":[{"id":"a","kind":"door","width":900,"height":2100}]},"path":"21","opening_id":"a","width":1100,"height":2100}"#,
+        r#"{"op":"storey","id":"x","height":2600,"elements":[{"op":"column","radius":100},{"op":"wall","thickness":10}]}"#,
+    ] {
+        assert plan(input).starts_with(r#"{"error":"#)
+    }
+}
+
+test "linked revisions preserve instance placement and leave independent panels or neighbours alone" {
+    let house = commands(r#"{"op":"storey","id":"L1","height":2700,"origin":[500,200,100],"elements":[{"op":"room","id":"A","width":4000,"depth":4000,"thickness":150,"openings":[{"kind":"door","id":"D","width":900,"height":2100}]},{"op":"column","width":200,"depth":200},{"op":"stairs","width":1000,"length":3000,"steps":15},{"op":"column","radius":150,"height":400}]}"#)?
+    let members: Vec<Member> = []
+    for i in 0..house.len() {
+        members.push(Member { path: "${i+1}", parameters: std.json.Value.parse(std.json.encode(house[i].parameters))? })
+    }
+    let change = r#"{"op":"storey_height","id":"L1","height":3100,"members":"#
+    change.push(std.json.encode(members))
+    change.push("}")
+    let updates = commands(change)?
+    assert updates.len() == 6
+    for item in updates {
+        assert item.matrix.is_empty() && item.parameters.height == 3100.0
+        assert item.path != "2" && item.path != "6" && item.path != "9"
+    }
+    assert updates[0].parameters.openings[0].id == "D"
+    let move_door = r#"{"op":"door","path":"1","panel_path":"2","opening_id":"D","x":400,"width":900,"height":2100,"wall":"#
+    move_door.push(std.json.encode(updates[0].parameters))
+    move_door.push("}")
+    let changed = commands(move_door)?
+    assert changed.len() == 2 && changed[0].path == "1" && changed[1].path == "2"
+    assert changed[1].matrix.is_empty() && changed[1].vertices[0][0] == 400.0
+    assert changed[0].parameters.openings[0].x == 400.0
+}
+
+test "reject crossed storey links, duplicate targets and unrelated panel replacement" {
+    for input in [
+        r#"{"op":"storey","id":"a","height":2500,"elements":[{"op":"wall","storey":"b","length":4000,"thickness":150}]}"#,
+        r#"{"op":"storey","id":"a","height":2500,"elements":[{"op":"column","id":"p","radius":150},{"op":"column","id":"p","radius":200}]}"#,
+        r#"{"op":"storey","id":"a","height":2500,"elements":[{"op":"column","path":"21","radius":150},{"op":"column","path":"21","radius":200}]}"#,
+        r#"{"op":"wall","length":4000,"height":2500,"thickness":150,"openings":[{"kind":"door","panel_path":"2","width":900,"height":2100}]}"#,
+        r#"{"op":"room","id":"R","width":5000,"depth":4000,"height":2500,"thickness":150,"paths":{"R-front":"1"}}"#,
+    ] {
+        assert plan(input).starts_with(r#"{"error":"#)
+    }
+}

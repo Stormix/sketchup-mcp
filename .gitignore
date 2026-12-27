@@ -1,0 +1,10 @@
+.blood/
+dist/
+build/
+*.exe
+*.rbz
+*.skp
+*.skb
+*.log
+notes.md
+__pycache__/

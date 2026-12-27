@@ -1,0 +1,213 @@
+namespace skp.analysis
+
+@derive(Copy, std.Json)
+priv struct Opening {
+    priv x: f64
+    priv sill: f64 = 0.0
+    priv width: f64
+    priv height: f64
+}
+
+@derive(std.Json)
+priv struct Parameters {
+    priv front_m2: Option<f64>
+    priv volume_m3: Option<f64>
+    priv openings: Option<Vec<Opening>>
+}
+
+@derive(std.Json)
+priv struct Measurement {
+    priv path: str
+    @std.Json(rename: "type")
+    priv entity_type: str
+    priv kind: str = ""
+    priv room: str = ""
+    priv tag: str = ""
+    priv material: str = ""
+    priv material_areas_m2: Map<str, f64> = Map.new()
+    priv direct_faces: u64 = 0
+    priv bounds_mm: Vec<f64> = []
+    priv local_bounds_mm: Vec<f64> = []
+    priv dimensions_mm: Vec<f64> = []
+    priv transform: Vec<f64> = []
+    priv area_m2: f64 = 0.0
+    priv net_front_area_m2: f64 = 0.0
+    priv volume_m3: f64 = 0.0
+    priv length_m: f64 = 0.0
+    priv solid: bool = false
+    priv boundary_edges: u64 = 0
+    priv nonmanifold_edges: u64 = 0
+    priv duplicate_faces: u64 = 0
+    priv opening_count: u64 = 0
+    priv parameters: Option<Parameters>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Intent {
+    priv path: str
+    priv dimensions_mm: Option<Vec<f64>>
+    priv scale: Option<Vec<f64>>
+    priv area_m2: Option<f64>
+    priv net_front_area_m2: Option<f64>
+    priv volume_m3: Option<f64>
+    priv opening_count: Option<u64>
+    priv solid: Option<bool>
+}
+
+@derive(std.Json)
+priv struct Request {
+    priv op: str
+    priv intent: Vec<Intent> = []
+    priv tolerance_mm: f64 = 0.1
+    priv tolerance_m2: f64 = 0.0001
+    priv tolerance_m3: f64 = 0.000001
+    priv collisions: bool = true
+    priv max_findings: u64 = 100
+    priv csv: bool = false
+}
+
+priv fn error(message: str) -> str {
+    "{\"error\":${std.json.encode(message)}}"
+}
+
+priv fn valid_vector(values: Vec<f64>) -> bool {
+    if values.len() != 3 { return false }
+    for v in values {
+        if v < 0.0 { return false }
+    }
+    true
+}
+
+priv fn is_container(row: Measurement) -> bool {
+    row.entity_type == "group" || row.entity_type == "component"
+}
+
+priv fn valid_box(b: Vec<f64>) -> bool {
+    b.is_empty() || (b.len() == 6 && b[0] <= b[3] && b[1] <= b[4] && b[2] <= b[5])
+}
+
+pub fn analyze(input: str, items: str) -> str {
+    let req = std.json.decode<Request>(input) catch {
+        e => return error("Invalid analysis request at byte ${e.at}, expected ${e.expected}")
+    }
+    if req.op != "report" && req.op != "check" { return error("Expected report or check") }
+    if req.tolerance_mm < 0.0 || req.tolerance_m2 < 0.0 || req.tolerance_m3 < 0.0 {
+        return error("Tolerances must be nonnegative")
+    }
+    if req.max_findings == 0 || req.max_findings > 1000 { return error("max_findings must be 1 to 1000") }
+    let rows = std.json.decode<Vec<Measurement>>(items) catch {
+        e => return error("Invalid measurement at byte ${e.at}, expected ${e.expected}")
+    }
+    let seen: Set<str> = []
+    for row in rows {
+        if row.path.is_empty() || !seen.insert(row.path.clone()) { return error("Missing or repeated measurement path") }
+        if !valid_box(row.bounds_mm) || !valid_box(row.local_bounds_mm) {
+            return error("Invalid bounds_mm for ${row.path}")
+        }
+        if !row.transform.is_empty() && row.transform.len() != 16 { return error("Invalid transform for ${row.path}") }
+        if !row.dimensions_mm.is_empty() && !valid_vector(row.dimensions_mm) { return error("Invalid dimensions_mm for ${row.path}") }
+    }
+    if req.op == "report" { return report(rows, seen, req.csv) }
+    check(req, rows, seen)
+}
+
+@derive(std.Json, Copy)
+priv struct Quantity {
+    priv count: u64 = 0
+    priv faces: u64 = 0
+    priv length_m: f64 = 0.0
+    priv area_m2: f64 = 0.0
+    priv net_front_area_m2: f64 = 0.0
+    priv volume_m3: f64 = 0.0
+}
+
+priv fn add(mut to: Quantity, part: Quantity) {
+    to.count += part.count
+    to.faces += part.faces
+    to.length_m += part.length_m
+    to.area_m2 += part.area_m2
+    to.net_front_area_m2 += part.net_front_area_m2
+    to.volume_m3 += part.volume_m3
+}
+
+priv fn tally(mut groups: Map<str, Quantity>, key: str, part: Quantity) {
+    let total = groups.get_cloned(key) ?? Quantity {}
+    add(mut total, part)
+    groups.insert(key.clone(), total)
+}
+
+@derive(std.Json)
+priv struct Report {
+    priv total: Quantity = Quantity {}
+    priv by_room: Map<str, Quantity> = Map.new()
+    priv by_tag: Map<str, Quantity> = Map.new()
+    priv by_material: Map<str, Quantity> = Map.new()
+    priv surface_m2_by_material: Map<str, f64> = Map.new()
+    priv csv: Option<str> = .None
+}
+
+priv fn cell(label: str) -> str {
+    let text = label.trim()
+    let guarded = text.starts_with("=") || text.starts_with("+") || text.starts_with("-") || text.starts_with("@")
+    let prefix = if guarded { "'" } else { "" }
+    let escaped = label.replace("\"", "\"\"")
+    "\"$prefix$escaped\""
+}
+
+priv fn csv_group(mut out: str, field: str, groups: Map<str, Quantity>) {
+    for key in groups.keys_view() {
+        if groups.get_view(key) is .Some(q) {
+            out.push("$field,${cell(key)},${q.count},${q.faces},${q.length_m},${q.area_m2},${q.net_front_area_m2},${q.volume_m3}\r\n")
+        }
+    }
+}
+
+priv fn report(rows: Vec<Measurement>, seen: Set<str>, csv: bool) -> str {
+    let out = Report {}
+    for row in rows {
+        let loose_face = row.entity_type == "face"
+        let loose_edge = row.entity_type == "edge"
+        if !loose_face && !loose_edge && (!is_container(row) || (row.direct_faces == 0 && row.length_m == 0.0)) { continue }
+        // A geometry query can return both the container and the faces it already measured.
+        if loose_face || loose_edge {
+            let dot = row.path.rfind(".") ?? 0
+            if dot > 0 && seen.contains(row.path[0..dot]) { continue }
+        }
+        let q = Quantity {
+            count: 1
+            faces: if loose_face { 1 } else { row.direct_faces }
+            length_m: row.length_m
+            area_m2: row.area_m2
+            net_front_area_m2: row.net_front_area_m2
+            volume_m3: row.volume_m3
+        }
+        add(mut out.total, q)
+        tally(mut out.by_tag, row.tag, q)
+        tally(mut out.by_room, row.room, q)
+        tally(mut out.by_material, row.material, q)
+        // A coating changes face area by finish, never the material of the entire solid.
+        if row.material_areas_m2.len() == 0 {
+            let current = out.surface_m2_by_material.get_cloned(row.material) ?? 0.0
+            out.surface_m2_by_material.insert(row.material.clone(), current + row.area_m2)
+        } else {
+            for name in row.material_areas_m2.keys_view() {
+                let area = row.material_areas_m2.get_cloned(name) ?? 0.0
+                let current = out.surface_m2_by_material.get_cloned(name) ?? 0.0
+                out.surface_m2_by_material.insert(name.clone(), current + area)
+            }
+        }
+    }
+    if csv {
+        let lines = "group,name,count,faces,length_m,area_m2,net_front_area_m2,volume_m3\r\n"
+        csv_group(mut lines, "room", out.by_room)
+        csv_group(mut lines, "tag", out.by_tag)
+        csv_group(mut lines, "material", out.by_material)
+        for name in out.surface_m2_by_material.keys_view() {
+            let area = out.surface_m2_by_material.get_cloned(name) ?? 0.0
+            lines.push("surface,${cell(name)},,,,$area,,\r\n")
+        }
+        out.csv = .Some(lines)
+    }
+    std.json.encode(out)
+}

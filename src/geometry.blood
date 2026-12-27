@@ -1,0 +1,584 @@
+namespace skp.geometry
+
+// SketchUp merges vertices closer than about 0.001 inches.
+priv const TOL: f64 = 0.0254
+priv const DEG: f64 = std.f64.PI / 180.0
+
+@derive(Copy)
+priv struct Point {
+    priv x: f64
+    priv y: f64
+    priv z: f64
+}
+
+priv fn xyz(x: f64, y: f64, z: f64) -> Point { Point { x, y, z } }
+
+priv fn zero() -> Point { xyz(0.0, 0.0, 0.0) }
+
+priv fn add(a: Point, b: Point) -> Point { xyz(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+priv fn sub(a: Point, b: Point) -> Point { xyz(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+priv fn mul(a: Point, k: f64) -> Point { xyz(a.x * k, a.y * k, a.z * k) }
+
+priv fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn cross(a: Point, b: Point) -> Point {
+    xyz(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+priv fn length(a: Point) -> f64 { dot(a, a).sqrt() }
+
+priv fn rotate(v: Point, axis: Point, angle: f64) -> Point {
+    let c = angle.cos()
+    add(add(mul(v, c), mul(cross(axis, v), angle.sin())), mul(axis, dot(axis, v) * (1.0 - c)))
+}
+
+priv fn side(a: Point, b: Point, p: Point, normal: Point) -> f64 {
+    dot(cross(sub(b, a), sub(p, a)), normal)
+}
+
+priv fn on_segment(a: Point, b: Point, p: Point, turn: f64) -> bool {
+    turn.abs() <= TOL * length(sub(b, a)) && dot(sub(p, a), sub(p, b)) <= 0.0
+}
+
+priv fn crossing(a: Point, b: Point, c: Point, d: Point, normal: Point) -> bool {
+    if a.x.max(b.x) + TOL < c.x.min(d.x) || c.x.max(d.x) + TOL < a.x.min(b.x)
+        || a.y.max(b.y) + TOL < c.y.min(d.y) || c.y.max(d.y) + TOL < a.y.min(b.y)
+        || a.z.max(b.z) + TOL < c.z.min(d.z) || c.z.max(d.z) + TOL < a.z.min(b.z) {
+        return false
+    }
+    let ac = side(a, b, c, normal)
+    let ad = side(a, b, d, normal)
+    let ca = side(c, d, a, normal)
+    let cb = side(c, d, b, normal)
+    (ac * ad < 0.0 && ca * cb < 0.0) || on_segment(a, b, c, ac) || on_segment(a, b, d, ad)
+        || on_segment(c, d, a, ca) || on_segment(c, d, b, cb)
+}
+
+priv struct Invalid { priv message: str }
+
+priv fn unit(v: Point) -> Point fails { Invalid } {
+    let n = length(v)
+    if n < 1.0e-10 { fail Invalid { message: "Expected a nonzero direction or normal." } }
+    mul(v, 1.0 / n)
+}
+
+priv fn point(v: Vec<f64>) -> Point fails { Invalid } {
+    if v.len() != 3 { fail Invalid { message: "Each point needs exactly three coordinates in mm." } }
+    for value in v {
+        if !value.is_finite() || value.abs() > 100_000_000.0 {
+            fail Invalid { message: "Coordinates must be finite and within 100 km of the origin." }
+        }
+    }
+    xyz(v[0], v[1], v[2])
+}
+
+priv fn vector(c: std.json.Cursor, key: str) -> Point fails { Invalid, std.json.Bad } {
+    point(c.field(key)?.decode<Vec<f64>>()?)?
+}
+
+priv fn optional(c: std.json.Cursor, key: str, fallback: Point) -> Point fails { Invalid, std.json.Bad } {
+    if c.get_field(key)? is .Some(v) { return point(v.decode<Vec<f64>>()?)? }
+    fallback
+}
+
+priv fn coords(p: Point) -> Vec<f64> { [p.x, p.y, p.z] }
+
+priv fn encode_points(points: Vec<Point>) -> str {
+    let rows = Vec.with_capacity<Vec<f64>>(points.len())
+    for p in points { rows.push(coords(p)) }
+    std.json.encode(rows)
+}
+
+priv fn points(data: Vec<Vec<f64>>) -> Vec<Point> fails { Invalid } {
+    if data.len() < 2 || data.len() > 1024 {
+        fail Invalid { message: "Expected 2 to 1024 points." }
+    }
+    let out = Vec.with_capacity<Point>(data.len())
+    for v in data { out.push(point(v)?) }
+    out
+}
+
+priv fn read_points(c: std.json.Cursor, key: str) -> Vec<Point> fails { Invalid, std.json.Bad } {
+    points(c.field(key)?.decode<Vec<Vec<f64>>>()?)?
+}
+
+priv fn check_edges(pts: Vec<Point>, closed: bool) fails { Invalid } {
+    let n = pts.len()
+    if n < 2 || (closed && n < 3) { fail Invalid { message: "Too few vertices for this path." } }
+    let count = if closed { n } else { n - 1 }
+    for i in 0..count {
+        if length(sub(pts[i], pts[(i + 1) % n])) <= TOL {
+            fail Invalid { message: "Edge $i is below SketchUp tolerance. Remove duplicate points or increase spacing." }
+        }
+    }
+}
+
+priv fn polygon(pts: Vec<Point>) -> Point fails { Invalid } {
+    let n = pts.len()
+    if n > 1024 { fail Invalid { message: "More than 1024 polygon vertices. Reduce the segment count." } }
+    check_edges(pts, true)?
+    let area = zero()
+    for i in 1..n - 1 {
+        area = add(area, cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])))
+    }
+    if length(area) < TOL * TOL { fail Invalid { message: "Polygon has no net area. Check winding and self-intersection." } }
+    let normal = unit(area)?
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        if dot(sub(a, pts[0]), normal).abs() > 0.0001 {
+            fail Invalid { message: "Vertex $i lies outside the profile plane." }
+        }
+        let previous = pts[(i + n - 1) % n]
+        if on_segment(a, b, previous, side(a, b, previous, normal)) ||
+            on_segment(a, previous, b, side(a, previous, b, normal)) {
+            fail Invalid { message: "Edges overlap at vertex $i." }
+        }
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 { continue }
+            if crossing(a, b, pts[j], pts[(j + 1) % n], normal) {
+                fail Invalid { message: "Polygon edges $i and $j intersect or touch." }
+            }
+        }
+    }
+    normal
+}
+
+priv fn metadata(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    for key in ["id", "name", "tag", "material", "path"] {
+        if c.opt_str(key)? is .Some(value) {
+            out.push(",\"$key\":")
+            out.push(std.json.encode(value))
+        }
+    }
+    out
+}
+
+priv fn primitive(c: std.json.Cursor, op: str, fields: str) -> str fails { std.json.Bad } {
+    let out = "{\"op\":\"$op\","
+    out.push(fields)
+    out.push(metadata(c)?)
+    out.push("}")
+    out
+}
+
+priv fn curve(c: std.json.Cursor, pts: Vec<Point>, closed: bool) -> str fails { Invalid, std.json.Bad } {
+    check_edges(pts, closed)?
+    primitive(c, "curve", "\"points\":${encode_points(pts)},\"closed\":$closed")?
+}
+
+priv fn draw_curve(c: std.json.Cursor, op: str) -> str fails { Invalid, std.json.Bad } {
+    if op == "curve" { return curve(c, read_points(c, "points")?, c.bool_or("closed", false)?)? }
+    let sweep = if op == "arc" { c.field("sweep_deg")?.as_f64()? } else { 360.0 }
+    if sweep == 0.0 || sweep.abs() > 360.0 {
+        fail Invalid { message: "Expected a nonzero sweep of at most 360 degrees." }
+    }
+    let resolution = (sweep.abs() / 7.5).ceil().max(3.0).to_u64()
+    let segments = c.u64_or("segments", resolution)?
+    if segments < 3 || segments > 360 { fail Invalid { message: "Expected 3 to 360 segments." } }
+    let pts = Vec.with_capacity<Point>(segments + 1)
+    if op == "bezier" {
+        let control = read_points(c, "points")?
+        if control.len() != 4 { fail Invalid { message: "A cubic Bézier curve needs four control points." } }
+        for i in 0..=segments {
+            let t = i.to_f64() / segments.to_f64()
+            let u = 1.0 - t
+            let a = add(mul(control[0], u * u * u), mul(control[1], 3.0 * u * u * t))
+            let b = add(mul(control[2], 3.0 * u * t * t), mul(control[3], t * t * t))
+            pts.push(add(a, b))
+        }
+        return curve(c, pts, false)?
+    }
+    let center = vector(c, "center")?
+    let radius = c.field("radius")?.as_f64()?
+    let normal = unit(optional(c, "normal", xyz(0.0, 0.0, 1.0))?)?
+    let start = c.f64_or("start_deg", 0.0)?
+    if radius <= TOL { fail Invalid { message: "Radius must exceed 0.0254 mm." } }
+    let closed = sweep.abs() == 360.0
+    let basis = if normal.x.abs() > 0.999999 { xyz(0.0, 1.0, 0.0) } else { xyz(1.0, 0.0, 0.0) }
+    let radial = mul(unit(sub(basis, mul(normal, dot(normal, basis))))?, radius)
+    let count = if closed { segments } else { segments + 1 }
+    for i in 0..count {
+        let angle = (start + sweep * i.to_f64() / segments.to_f64()) * DEG
+        pts.push(add(center, rotate(radial, normal, angle)))
+    }
+    curve(c, pts, closed)?
+}
+
+priv fn round_corners(c: std.json.Cursor, pts: Vec<Point>, fillet: bool) -> Vec<Point> fails { Invalid, std.json.Bad } {
+    let n = pts.len()
+    let radius = if fillet { c.field("radius")?.as_f64()? } else { c.field("distance")?.as_f64()? }
+    let segments = if fillet { c.u64_or("segments", 8)? } else { 1 }
+    if radius <= TOL || segments == 0 || segments > 64 {
+        fail Invalid { message: "Use a positive radius or cut distance and 1 to 64 segments." }
+    }
+    let selected = Vec.filled<bool>(n, true)
+    if c.get_field("corners")? is .Some(field) {
+        let indices = field.decode<Vec<u64>>()?
+        if indices.is_empty() { fail Invalid { message: "Select one or more corners." } }
+        selected = Vec.filled<bool>(n, false)
+        for i in indices {
+            if i >= n || selected[i] { fail Invalid { message: "Invalid or repeated corner index $i." } }
+            selected[i] = true
+        }
+    }
+    let trim = Vec.filled<f64>(n, 0.0)
+    let out = Vec.new<Point>()
+    for i in 0..n {
+        let p = pts[i]
+        if !selected[i] {
+            out.push(p)
+            continue
+        }
+        let a = unit(sub(pts[(i + n - 1) % n], p))?
+        let b = unit(sub(pts[(i + 1) % n], p))?
+        let cosine = dot(a, b)
+        if cosine.abs() >= 0.999999999 {
+            fail Invalid { message: "Cannot trim the collinear edges at corner $i." }
+        }
+        let d = if fillet { radius * ((1.0 + cosine) / (1.0 - cosine)).sqrt() } else { radius }
+        trim[i] = d
+        let first = add(p, mul(a, d))
+        out.push(first)
+        if fillet {
+            let center = add(p, mul(unit(add(a, b))?, d.hypot(radius)))
+            let axis = unit(cross(b, a))?
+            let angle = std.f64.PI - cosine.acos()
+            for j in 1..segments {
+                let v = rotate(sub(first, center), axis, angle * j.to_f64() / segments.to_f64())
+                out.push(add(center, v))
+            }
+        }
+        out.push(add(p, mul(b, d)))
+        if out.len() > 1024 { fail Invalid { message: "Reduce the number of segments or selected corners." } }
+    }
+    for i in 0..n {
+        let j = (i + 1) % n
+        if trim[i] + trim[j] + TOL >= length(sub(pts[j], pts[i])) {
+            fail Invalid { message: "Corner trims consume edge $i. Use a smaller radius or cut distance." }
+        }
+    }
+    out
+}
+
+priv fn profile(c: std.json.Cursor, op: str) -> str fails { Invalid, std.json.Bad } {
+    let pts = read_points(c, "points")?
+    let normal = polygon(pts)?
+    if op == "sweep" {
+        let rail = read_points(c, "rail")?
+        check_edges(rail, false)?
+        if dot(normal, sub(rail[0], pts[0])).abs() > TOL || dot(normal, sub(rail[1], rail[0])).abs() < TOL {
+            fail Invalid { message: "Rail must begin on the profile plane and leave it along its first edge." }
+        }
+        let native = c.bool_or("native", false)?
+        return primitive(c, "sweep", "\"points\":${encode_points(pts)},\"rail\":${encode_points(rail)},\"native\":$native")?
+    }
+    if op != "profile" {
+        pts = round_corners(c, pts, op == "fillet")?
+        let _ = polygon(pts)?
+    }
+    let fields = "\"points\":${encode_points(pts)}"
+    if c.opt_f64("height")? is .Some(h) {
+        if h.abs() <= TOL { fail Invalid { message: "Height is below SketchUp tolerance. Omit it for a face." } }
+        fields.push(",\"height\":${std.json.encode(h)}")
+    }
+    primitive(c, "profile", fields)?
+}
+
+priv fn mesh(c: std.json.Cursor, verts: Vec<Point>, move faces: Vec<Vec<u64>>, solid: bool) -> str fails { Invalid, std.json.Bad } {
+    let n = verts.len()
+    if n < 3 || n > 1024 || faces.is_empty() || faces.len() > 2048 {
+        fail Invalid { message: "Mesh requires 3–1024 vertices and 1–2048 faces." }
+    }
+    let edges = Map.new<u64, u64>()
+    let first = Vec.filled<u64>(n, 0)
+    let degree = Vec.filled<u64>(n, 0)
+    let volume6 = 0.0
+    for i in 0..n {
+        for j in 0..i {
+            if (verts[i].x - verts[j].x).abs() <= TOL && length(sub(verts[i], verts[j])) <= TOL {
+                fail Invalid { message: "Vertices $i and $j merge at SketchUp tolerance. Share a vertex index instead." }
+            }
+        }
+    }
+    for i in 0..faces.len() {
+        let face = faces[i]
+        let count = face.len()
+        if count < 3 || count > 512 || edges.len() + count > 8192 {
+            fail Invalid { message: "Expected 3–512 indices per face and at most 8192 indices total." }
+        }
+        let ring = Vec.with_capacity<Point>(count)
+        for j in 0..count {
+            let a = face[j]
+            let b = face[(j + 1) % count]
+            if a >= n || b >= n { fail Invalid { message: "Face $i references a missing vertex." } }
+            if edges.contains(a * n + b) {
+                fail Invalid { message: "Edge $a to $b is repeated. Check winding, duplicated faces and non-manifold edges." }
+            }
+            edges.insert(a * n + b, face[(j + count - 1) % count])
+            first[a] = b
+            degree[a] += 1
+            ring.push(verts[a])
+        }
+        let _ = polygon(ring)?
+        for j in 1..count - 1 {
+            let v = cross(sub(ring[j], verts[0]), sub(ring[j + 1], verts[0]))
+            volume6 += dot(sub(ring[0], verts[0]), v)
+        }
+    }
+    if solid {
+        // The faces at a solid vertex must form a single cycle, including where two shells touch.
+        for a in 0..n {
+            if degree[a] == 0 { fail Invalid { message: "Vertex $a is not part of any face." } }
+            let b = first[a]
+            for step in 0..degree[a] {
+                let .Some(next) = edges.lookup(a * n + b) else {
+                    fail Invalid { message: "Open mesh at edge $a to $b. Close the solid or set solid=false for a surface." }
+                }
+                b = next
+                if b == first[a] && step + 1 < degree[a] {
+                    fail Invalid { message: "Separate shells touch only at vertex $a. Split or join the solids." }
+                }
+            }
+            if b != first[a] { fail Invalid { message: "Open or non-manifold solid at vertex $a." } }
+        }
+        if volume6.abs() <= 6.0 * TOL * TOL * TOL { fail Invalid { message: "Mesh encloses no measurable volume." } }
+        if volume6 < 0.0 {
+            for face in mut faces { face.reverse() }
+        }
+    }
+    primitive(c, "mesh", "\"vertices\":${encode_points(verts)},\"faces\":${std.json.encode(faces)},\"solid\":$solid")?
+}
+
+priv fn loft(c: std.json.Cursor) -> str fails { Invalid, std.json.Bad } {
+    let sections = c.field("sections")?.decode<Vec<Vec<Vec<f64>>>>()?
+    if sections.len() < 2 || sections.len() > 64 {
+        fail Invalid { message: "A loft requires 2 to 64 cross sections." }
+    }
+    let n = sections[0].len()
+    if n < 3 || n > 512 || n * sections.len() > 1024 {
+        fail Invalid { message: "A loft requires 3–512 vertices per section and at most 1024 vertices total." }
+    }
+    let verts = Vec.new<Point>()
+    let faces = Vec.new<Vec<u64>>()
+    let last_normal = zero()
+    for section in sections {
+        if section.len() != n { fail Invalid { message: "Match section vertex counts and point ordering before lofting." } }
+        let ring = points(section)?
+        let normal = polygon(ring)?
+        let base = verts.len()
+        if base > 0 {
+            if dot(last_normal, normal) < -0.00001 {
+                fail Invalid { message: "Reverse the winding of the mismatched loft section." }
+            }
+            for i in 0..n {
+                let a = base + i
+                let b = base + (i + 1) % n
+                faces.push([a - n, b - n, b])
+                faces.push([a - n, b, a])
+            }
+        }
+        last_normal = normal
+        for p in ring { verts.push(p) }
+    }
+    let bottom = Vec.new<u64>()
+    let top = Vec.new<u64>()
+    for i in 0..n {
+        bottom.push(n - 1 - i)
+        top.push(verts.len() - n + i)
+    }
+    faces.push(move bottom)
+    faces.push(move top)
+    mesh(c, verts, move faces, true)?
+}
+
+priv fn matrix(x: Point, y: Point, z: Point, t: Point) -> Vec<f64> {
+    [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, t.x, t.y, t.z, 1.0]
+}
+
+priv fn x_axis() -> Point { xyz(1.0, 0.0, 0.0) }
+priv fn y_axis() -> Point { xyz(0.0, 1.0, 0.0) }
+priv fn z_axis() -> Point { xyz(0.0, 0.0, 1.0) }
+
+priv fn translation(t: Point) -> Vec<f64> { matrix(x_axis(), y_axis(), z_axis(), t) }
+
+priv fn rotation(from: Point, to: Point, axis: Point, angle: f64) -> Vec<f64> {
+    let t = sub(to, rotate(from, axis, angle))
+    matrix(rotate(x_axis(), axis, angle), rotate(y_axis(), axis, angle), rotate(z_axis(), axis, angle), t)
+}
+
+priv fn reflect(point: Point, normal: Point) -> Point {
+    sub(point, mul(normal, 2.0 * dot(normal, point)))
+}
+
+priv fn alignment(from: Point, to: Point, a: Point, b: Point) -> Vec<f64> fails { Invalid } {
+    let axis = cross(a, b)
+    if length(axis) < 1.0e-10 {
+        if dot(a, b) > 0.0 { return translation(sub(to, from)) }
+        let basis = if a.x.abs() > 0.9 { y_axis() } else { x_axis() }
+        return rotation(from, to, unit(cross(a, basis))?, std.f64.PI)
+    }
+    rotation(from, to, unit(axis)?, length(axis).atan2(dot(a, b)))
+}
+
+priv fn validate_matrix(m: Vec<f64>) fails { Invalid } {
+    if m.len() != 16 || m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
+        fail Invalid { message: "Expected a column-major affine matrix ending each column with 0,0,0,1." }
+    }
+    let a = xyz(m[0], m[1], m[2])
+    let b = xyz(m[4], m[5], m[6])
+    let d = xyz(m[8], m[9], m[10])
+    if dot(a, cross(b, d)).abs() < 1.0e-12 {
+        fail Invalid { message: "Singular transform. Every axis must retain a nonzero independent scale." }
+    }
+}
+
+priv fn transform(c: std.json.Cursor, op: str) -> str fails { Invalid, std.json.Bad } {
+    let m = Vec.new<f64>()
+    let copy = false
+    if op == "mirror" {
+        let n = unit(vector(c, "normal")?)?
+        let origin = optional(c, "origin", zero())?
+        m = matrix(reflect(x_axis(), n), reflect(y_axis(), n), reflect(z_axis(), n), mul(n, 2.0 * dot(origin, n)))
+        copy = c.bool_or("copy", false)?
+    } else if op == "align" {
+        let from = vector(c, "from")?
+        let to = vector(c, "to")?
+        if c.get_field("from_direction")?.is_some() || c.get_field("to_direction")?.is_some() {
+            m = alignment(from, to, unit(vector(c, "from_direction")?)?, unit(vector(c, "to_direction")?)?)?
+        } else {
+            m = translation(sub(to, from))
+        }
+    } else {
+        m = c.field("matrix")?.decode<Vec<f64>>()?
+    }
+    validate_matrix(m)?
+    let kind = if copy { "instance" } else { "transform" }
+    primitive(c, kind, "\"matrix\":${std.json.encode(m)}")?
+}
+
+priv fn check_count(count: u64) fails { Invalid } {
+    if count < 2 || count > 512 { fail Invalid { message: "Use 2 to 512 copies including the original." } }
+}
+
+priv fn repeat(c: std.json.Cursor) -> str fails { Invalid, std.json.Bad } {
+    let count = c.field("count")?.as_u64()?
+    check_count(count)?
+    let matrices = Vec.new<Vec<f64>>()
+    if c.get_field("step")?.is_some() {
+        if c.get_field("angle_deg")?.is_some() || c.get_field("axis")?.is_some() || c.get_field("center")?.is_some() {
+            fail Invalid { message: "Choose a linear step or a radial center and angle." }
+        }
+        let step = vector(c, "step")?
+        if length(step) <= TOL { fail Invalid { message: "Array step is below SketchUp tolerance." } }
+        for i in 1..count { matrices.push(translation(mul(step, i.to_f64()))) }
+    } else {
+        let center = vector(c, "center")?
+        let axis = unit(optional(c, "axis", z_axis())?)?
+        let step = c.field("angle_deg")?.as_f64()?
+        for i in 1..count {
+            let angle = step * i.to_f64()
+            let modulo = angle.rem_euclid(360.0)
+            if modulo.min(360.0 - modulo) < 1.0e-8 {
+                fail Invalid { message: "Angular step would duplicate the original at copy $i." }
+            }
+            matrices.push(rotation(center, center, axis, angle * DEG))
+        }
+    }
+    primitive(c, "array", "\"matrices\":${std.json.encode(matrices)}")?
+}
+
+priv fn along(c: std.json.Cursor, input: str) -> str fails { Invalid, std.json.Bad } {
+    let rail = read_points(c, "rail")?
+    check_edges(rail, false)?
+    if c.bool_or("native", false)? { return input.clone() }
+    let count: u64 = 2
+    if c.opt_field("parameters")? is .Some(parameters) {
+        let fields = parameters
+        while fields.next_field()? is .Some(field) {
+            if !field.key_eq("count") { fail Invalid { message: "Portable Copy Along supports count only. Other controls require native=true." } }
+        }
+        count = parameters.u64_or("count", 2)?
+    }
+    check_count(count)?
+    let lengths = Vec.new<f64>()
+    let total = 0.0
+    for i in 1..rail.len() {
+        let d = length(sub(rail[i], rail[i - 1]))
+        total += d
+        lengths.push(d)
+    }
+    let step = total / (count - 1).to_f64()
+    if step <= TOL { fail Invalid { message: "Reduce the number of copies to keep distinct positions." } }
+    let matrices = Vec.new<Vec<f64>>()
+    let segment: u64 = 0
+    let at = 0.0
+    for i in 1..count {
+        let target = i.to_f64() * step
+        while segment + 1 < lengths.len() && target > at + lengths[segment] {
+            at += lengths[segment]
+            segment += 1
+        }
+        let delta = sub(rail[segment + 1], rail[segment])
+        let p = add(rail[segment], mul(delta, (target - at) / lengths[segment]))
+        if length(sub(p, rail[0])) <= TOL { fail Invalid { message: "Rail returns to its starting point and would duplicate the original." } }
+        matrices.push(translation(sub(p, rail[0])))
+    }
+    primitive(c, "array", "\"matrices\":${std.json.encode(matrices)}")?
+}
+
+priv fn box(c: std.json.Cursor, joinery: bool) -> str fails { Invalid, std.json.Bad } {
+    let origin = if joinery { vector(c, "origin")? } else { optional(c, "origin", zero())? }
+    let size = vector(c, "size")?
+    let fields = ""
+    if joinery {
+        let kind = c.field("kind")?.as_str()?
+        let clearance = c.f64_or("clearance", 0.0)?
+        if clearance < 0.0 || (kind != "mortise" && kind != "dado" && kind != "tenon") {
+            fail Invalid { message: "Expected mortise, dado or tenon with a nonnegative clearance." }
+        }
+        let d = if kind == "tenon" { -clearance } else { clearance }
+        let delta = xyz(d, d, d)
+        origin = sub(origin, delta)
+        size = add(size, mul(delta, 2.0))
+        fields.push("\"kind\":${std.json.encode(kind)},")
+    }
+    if size.x <= TOL || size.y <= TOL || size.z <= TOL {
+        fail Invalid { message: "Each box dimension must exceed 0.0254 mm after clearance." }
+    }
+    fields.push("\"origin\":${std.json.encode(coords(origin))},\"size\":${std.json.encode(coords(size))}")
+    primitive(c, if joinery { "joinery" } else { "box" }, fields)?
+}
+
+priv fn lower(input: str) -> str fails { Invalid, std.json.Bad } {
+    let c = std.json.Cursor.new(input)
+    let op = c.field("op")?.as_str()?
+    match op {
+        "box" | "joinery" => box(c, op == "joinery")?,
+        "curve" | "arc" | "circle" | "bezier" => draw_curve(c, op)?,
+        "profile" | "fillet" | "chamfer" | "sweep" => profile(c, op)?,
+        "loft" => loft(c)?,
+        "mesh" => {
+            let faces = c.field("faces")?.decode<Vec<Vec<u64>>>()?
+            mesh(c, read_points(c, "vertices")?, move faces, c.bool_or("solid", true)?)?
+        },
+        "array" => repeat(c)?,
+        "copy_along" => along(c, input)?,
+        "transform" | "align" | "mirror" => transform(c, op)?,
+        _ => fail Invalid { message: "Unsupported geometry operation: $op" },
+    }
+}
+
+pub fn plan(input: str) -> str {
+    try { "[${lower(input)?}]" } catch {
+        Invalid { message } => "{\"error\":${std.json.encode(message)}}",
+        std.json.Bad { field, expected, .. } => {
+            let key = field ?? "geometry"
+            let message = "Invalid $key. Expected $expected."
+            "{\"error\":${std.json.encode(message)}}"
+        },
+    }
+}

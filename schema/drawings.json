@@ -1,0 +1,245 @@
+[
+  {
+    "op": "dxf",
+    "action": "plan",
+    "description": "Read UTF-8 ASCII DXF from one local file or inline text and preview, without editing. Resolve layers, nested blocks, $INSUNITS, polylines, bulges, arcs and circles. scale_mm overrides mm per drawing unit. layers filters names. Straight edges on wall_layers become managed walls with height and thickness in mm.",
+    "properties": {
+      "origin": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+      },
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "uncertainties": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {"type":"string","minLength":1,"maxLength":512}
+      },
+      "file": {"type":"string","minLength":5,"maxLength":4096},
+      "text": {"type":"string","minLength":1,"maxLength":2097152},
+      "layers": {
+        "type": "array",
+        "maxItems": 128,
+        "items": {"type":"string","minLength":1,"maxLength":255}
+      },
+      "wall_layers": {
+        "type": "array",
+        "maxItems": 128,
+        "items": {"type":"string","minLength":1,"maxLength":255}
+      },
+      "scale_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000}
+    },
+    "required": []
+  },
+  {
+    "op": "trace_image",
+    "action": "plan",
+    "description": "Convert traced image coordinates to editable operations for review. Supply pixel paths and either scale_mm per pixel or a reference with two pixel points and a known distance_mm. origin is in mm. Positive image Y points down by default. The image name is for provenance. No automatic recognition.",
+    "properties": {
+      "origin": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+      },
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "uncertainties": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {"type":"string","minLength":1,"maxLength":512}
+      },
+      "image": {"type":"string","minLength":1,"maxLength":4096},
+      "paths": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {"type":"string","enum":["wall","curve"]},
+            "points": {
+              "type": "array",
+              "maxItems": 1024,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+              },
+              "minItems": 2
+            },
+            "closed": {"type":"boolean"},
+            "id": {"type":"string","minLength":1,"maxLength":150},
+            "height": {"type":"number","minimum":0.1,"maximum":100000000},
+            "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+            "room": {"type":"string","minLength":1,"maxLength":255},
+            "material": {"type":"string","minLength":1,"maxLength":255},
+            "tag": {"type":"string","minLength":1,"maxLength":255},
+            "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
+            "length_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000}
+          },
+          "required": [
+            "points"
+          ],
+          "additionalProperties": false
+        },
+        "minItems": 1
+      },
+      "scale_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000},
+      "reference": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+          },
+          "b": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+          },
+          "distance_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000}
+        },
+        "required": [
+          "a",
+          "b",
+          "distance_mm"
+        ],
+        "additionalProperties": false
+      },
+      "y_down": {"type":"boolean"}
+    },
+    "required": [
+      "paths"
+    ]
+  },
+  {
+    "op": "dimensioned_plan",
+    "action": "plan",
+    "description": "Preview a dimensioned plan in mm. Supply wall or curve paths (walls by default). For one segment, openings and a measured length_mm are supported. Add model creation ops in world mm for furniture, storeys and finishes. Read uncertainties, then preview and apply the returned ops.",
+    "properties": {
+      "origin": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+      },
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "uncertainties": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {"type":"string","minLength":1,"maxLength":512}
+      },
+      "paths": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {"type":"string","enum":["wall","curve"]},
+            "points": {
+              "type": "array",
+              "maxItems": 1024,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+              },
+              "minItems": 2
+            },
+            "closed": {"type":"boolean"},
+            "id": {"type":"string","minLength":1,"maxLength":150},
+            "height": {"type":"number","minimum":0.1,"maximum":100000000},
+            "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+            "room": {"type":"string","minLength":1,"maxLength":255},
+            "material": {"type":"string","minLength":1,"maxLength":255},
+            "tag": {"type":"string","minLength":1,"maxLength":255},
+            "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
+            "length_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000}
+          },
+          "required": [
+            "points"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": []
+  },
+  {
+    "op": "interpret_plan",
+    "action": "plan",
+    "description": "Preview an agent interpretation in mm using wall or curve paths and optional model creation ops. Preserve uncertainty notes and surface missing or inconsistent dimensions before preview and apply.",
+    "properties": {
+      "origin": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+      },
+      "height": {"type":"number","minimum":0.1,"maximum":100000000},
+      "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+      "uncertainties": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {"type":"string","minLength":1,"maxLength":512}
+      },
+      "paths": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {"type":"string","enum":["wall","curve"]},
+            "points": {
+              "type": "array",
+              "maxItems": 1024,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "items": {"type":"number","minimum":-100000000,"maximum":100000000}
+              },
+              "minItems": 2
+            },
+            "closed": {"type":"boolean"},
+            "id": {"type":"string","minLength":1,"maxLength":150},
+            "height": {"type":"number","minimum":0.1,"maximum":100000000},
+            "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
+            "room": {"type":"string","minLength":1,"maxLength":255},
+            "material": {"type":"string","minLength":1,"maxLength":255},
+            "tag": {"type":"string","minLength":1,"maxLength":255},
+            "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
+            "length_mm": {"type":"number","exclusiveMinimum":0,"maximum":100000000}
+          },
+          "required": [
+            "points"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "ops": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": []
+  }
+]

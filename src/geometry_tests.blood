@@ -1,0 +1,117 @@
+namespace skp.geometry
+
+test "polygon computes a normal for tilted planar faces and rejects crossing edges" {
+    let c = std.json.Cursor.new(r#"{"op":"profile","points":[[2,0,0],[2,4,0],[2,4,10],[2,0,10]],"id":"ℓ"}"#)
+    let pts = read_points(c, "points")?
+    assert polygon(pts)?.x > 0.999
+    let bad: Vec<Point> = [pts[1], pts[0], pts[2], pts[3]]
+    assert (try polygon(bad)).is_err()
+    let encoded = primitive(c, "profile", "\"points\":[]")?
+    assert encoded.contains("ℓ")
+}
+
+test "tangent arcs and bevels do not change unrelated vertices" {
+    let c = std.json.Cursor.new(r#"{"op":"fillet","points":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],"corners":[0],"radius":2,"distance":1,"segments":2,"height":3}"#)
+    let fillet = std.json.Cursor.new(profile(c, "fillet")?)
+    let pts = read_points(fillet, "points")?
+    assert pts.len() == 6
+    assert (pts[0].y - 2.0).abs() < 0.00001
+    assert (pts[1].y - 0.5857864376).abs() < 0.00001
+    assert pts[2].x == 2.0 && pts[3].x == 10.0
+    assert fillet.field("height")?.as_f64()? == 3.0
+    let chamfer = std.json.Cursor.new(profile(c, "chamfer")?)
+    let bevel = read_points(chamfer, "points")?
+    assert bevel.len() == 5 && bevel[0].y == 1.0 && bevel[1].x == 1.0
+}
+
+test "arcs rotate clockwise and preserve the center plane" {
+    let c = std.json.Cursor.new(r#"{"op":"arc","center":[3,4,5],"radius":20,"sweep_deg":-90,"segments":4}"#)
+    let arc = std.json.Cursor.new(draw_curve(c, "arc")?)
+    let pts = read_points(arc, "points")?
+    assert pts.len() == 5 && pts[0].x == 23.0
+    assert (pts[4].y + 16.0).abs() < 0.00001 && pts[4].z == 5.0
+}
+
+test "loft is a closed orientable indexed mesh with caps" {
+    let output = plan(r#"{"op":"loft","sections":[[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],[[1,1,6],[9,1,6],[9,9,6],[1,9,6]]]}"#)
+    let mesh_op = std.json.Cursor.new(output).index(0)?
+    assert mesh_op.field("op")?.as_str()? == "mesh"
+    assert mesh_op.field("solid")?.as_bool()?
+    assert mesh_op.field("vertices")?.decode<Vec<Vec<f64>>>()?.len() == 8
+    assert mesh_op.field("faces")?.decode<Vec<Vec<u64>>>()?.len() == 10
+}
+
+test "geometry input rejects degenerate solids, non-planar loops and singular matrices" {
+    for input in [
+        r#"{"op":"box","size":[50,10,0]}"#,
+        r#"{"op":"joinery","path":"10","kind":"tenon","origin":[0,0,0],"size":[5,8,2],"clearance":1}"#,
+        r#"{"op":"profile","points":[[0,0,0],[1,0,0],[1,1,0.2],[0,1,0]]}"#,
+        r#"{"op":"mesh","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]]}"#,
+        r#"{"op":"mesh","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2],[0,1,2]]}"#,
+        r#"{"op":"transform","path":"12","matrix":[1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,1]}"#,
+        r#"{"op":"array","path":"12","count":5,"center":[0,0,0],"angle_deg":90}"#,
+        r#"{"op":"chamfer","points":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],"distance":5}"#,
+        r#"{"op":"sweep","points":[[0,0,0],[10,0,0],[10,10,0]],"rail":[[0,0,0],[10,0,0]]}"#
+    ] {
+        let output = std.json.Cursor.new(plan(input))
+        assert output.field("error")?.as_str()?.len() > 0
+    }
+}
+
+test "array matrices distribute instances by rail distance in millimeters" {
+    let output = plan(r#"{"op":"copy_along","path":"11.12","parameters":{"count":5},"rail":[[1,2,3],[11,2,3],[11,32,3]]}"#)
+    let copies = std.json.Cursor.new(output).index(0)?
+    assert copies.field("op")?.as_str()? == "array"
+    assert copies.field("path")?.as_str()? == "11.12"
+    let m = copies.field("matrices")?.decode<Vec<Vec<f64>>>()?
+    assert m.len() == 4 && m[0][12] == 10.0 && m[0][13] == 0.0
+    assert m[3][12] == 10.0 && m[3][13] == 30.0
+}
+
+test "mirrored and aligned transforms map anchors and preserve other coordinates" {
+    let reflect_op = plan(r#"{"op":"mirror","path":"15","normal":[2,0,0],"origin":[10,0,0],"copy":true}"#)
+    let op = std.json.Cursor.new(reflect_op).index(0)?
+    assert op.field("op")?.as_str()? == "instance"
+    let m = op.field("matrix")?.decode<Vec<f64>>()?
+    assert m[0] == -1.0 && m[5] == 1.0 && m[10] == 1.0 && m[12] == 20.0
+    let align_op = plan(r#"{"op":"align","path":"12","from":[2,0,0],"to":[10,4,0],"from_direction":[1,0,0],"to_direction":[0,1,0]}"#)
+    let aligned = std.json.Cursor.new(align_op).index(0)?.field("matrix")?.decode<Vec<f64>>()?
+    assert (aligned[1] - 1.0).abs() < 0.00001
+    assert (aligned[12] - 10.0).abs() < 0.00001 && (aligned[13] - 2.0).abs() < 0.00001
+}
+
+test "mortise allowance expands a cutter symmetrically" {
+    let output = plan(r#"{"op":"joinery","path":"15","kind":"mortise","origin":[10,20,30],"size":[40,60,10],"clearance":0.25}"#)
+    let cutter = std.json.Cursor.new(output).index(0)?
+    assert cutter.field("origin")?.index(1)?.as_f64()? == 19.75
+    assert cutter.field("size")?.index(2)?.as_f64()? == 10.5
+}
+
+test "a manifold mesh must have a single face cycle at each vertex" {
+    let tetra = plan(r#"{"op":"mesh","vertices":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],"faces":[[0,2,1],[0,1,3],[2,0,3],[1,2,3]]}"#)
+    assert std.json.Cursor.new(tetra).index(0)?.field("solid")?.as_bool()?
+    let pinched = plan(r#"{"op":"mesh","vertices":[[0,0,0],[1,0,0],[0,1,0],[0,0,1],[-1,0,0],[0,-1,0],[0,0,-1]],"faces":[[0,2,1],[0,1,3],[2,0,3],[1,2,3],[0,4,5],[0,6,4],[5,6,0],[4,6,5]]}"#)
+    assert pinched.contains("touch only at vertex")
+}
+
+test "small arcs and large circles default to distinct tessellation counts" {
+    let small = plan(r#"{"op":"arc","center":[0,0,0],"radius":100,"sweep_deg":0.1}"#)
+    assert read_points(std.json.Cursor.new(small).index(0)?, "points")?.len() == 4
+    let circle = plan(r#"{"op":"circle","center":[0,0,0],"radius":25,"normal":[1,0,0]}"#)
+    let ring = std.json.Cursor.new(circle).index(0)?
+    assert ring.field("closed")?.as_bool()?
+    let samples = read_points(ring, "points")?
+    assert samples.len() == 48
+    for p in samples { assert p.x.abs() < 0.00001 && (length(p) - 25.0).abs() < 0.00001 }
+}
+
+test "cubic curves, portable sweeps and radial arrays produce host primitives" {
+    let spline = plan(r#"{"op":"bezier","points":[[0,0,0],[0,4,0],[4,4,0],[4,0,0]],"segments":4}"#)
+    let sample = read_points(std.json.Cursor.new(spline).index(0)?, "points")?
+    assert sample.len() == 5 && sample[2].x == 2.0 && sample[2].y == 3.0
+    let sweep = plan(r#"{"op":"sweep","points":[[0,0,0],[10,0,0],[10,10,0]],"rail":[[0,0,0],[0,0,15]]}"#)
+    assert !std.json.Cursor.new(sweep).index(0)?.field("native")?.as_bool()?
+    let radial = plan(r#"{"op":"array","path":"1","center":[10,0,0],"count":4,"angle_deg":90}"#)
+    let ms = std.json.Cursor.new(radial).index(0)?.field("matrices")?.decode<Vec<Vec<f64>>>()?
+    assert ms.len() == 3 && (ms[0][13] + 10.0).abs() < 0.00001
+}

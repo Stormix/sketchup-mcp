@@ -1,0 +1,305 @@
+namespace skp.drawings
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Path {
+    priv points: Vec<Vec<f64>>
+    priv closed: bool = false
+    priv kind: str = "wall"
+    priv id: str = ""
+    priv material: str = ""
+    priv room: str = ""
+    priv tag: str = ""
+    priv openings: Vec<std.json.Value> = []
+    priv height: Option<f64> = .None
+    priv thickness: Option<f64> = .None
+    priv length_mm: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Reference {
+    priv a: Vec<f64>
+    priv b: Vec<f64>
+    priv distance_mm: f64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Request {
+    priv op: str
+    priv paths: Vec<Path> = []
+    priv ops: Vec<std.json.Value> = []
+    priv origin: Vec<f64> = [0.0, 0.0, 0.0]
+    priv height: Option<f64>
+    priv thickness: Option<f64>
+    priv scale_mm: Option<f64>
+    priv uncertainties: Vec<str> = []
+    priv reference: Option<Reference>
+    priv image: str = ""
+    priv y_down: bool = true
+    priv file: str = ""
+    priv text: str = ""
+    priv layers: Vec<str> = []
+    priv wall_layers: Vec<str> = []
+}
+
+priv struct Invalid { priv why: str }
+
+@derive(std.Json)
+priv struct Dimension {
+    priv layer: str
+    priv measured_mm: f64
+    priv recorded_mm: f64
+    @std.Json(omit_empty: true)
+    priv override_text: str
+}
+
+priv struct Preview {
+    priv ops: Vec<str> = []
+    priv bytes: u64 = 0
+    priv warnings: Vec<str> = []
+    priv scale: f64 = 1.0
+    priv layers: Vec<str> = []
+    priv blocks: Vec<str> = []
+    priv inserts: u64 = 0
+    priv visited: u64 = 0
+    priv groups: u64 = 0
+    priv lengths: Vec<f64> = []
+    priv dimensions: Vec<Dimension> = []
+}
+
+priv fn warn(mut preview: Preview, note: str) {
+    if preview.warnings.len() < 128 && !preview.warnings.contains(note) {
+        preview.warnings.push(note.clone())
+    }
+}
+
+priv fn emit(mut preview: Preview, move operation: str) fails { Invalid } {
+    preview.bytes += operation.len()
+    if preview.ops.len() >= 512 || preview.bytes > 2_097_152 {
+        fail Invalid { why: "Plan is too large for one preview. Filter layers or split the plan." }
+    }
+    preview.ops.push(move operation)
+}
+
+priv fn stringify(preview: Preview, image: str) -> str {
+    let output = "{\"ops\":["
+    output.push(std.text.join(preview.ops, ","))
+    output.push("],\"uncertainties\":")
+    output.push(std.json.encode(preview.warnings))
+    output.push(",\"scale_mm\":")
+    output.push(std.json.encode(preview.scale))
+    output.push(",\"wall_lengths_mm\":")
+    output.push(std.json.encode(preview.lengths))
+    if !preview.dimensions.is_empty() {
+        output.push(",\"dimensions\":")
+        output.push(std.json.encode(preview.dimensions))
+    }
+    output.push(",\"layers\":")
+    output.push(std.json.encode(preview.layers))
+    output.push(",\"blocks\":")
+    output.push(std.json.encode(preview.blocks))
+    output.push(",\"insert_count\":")
+    output.push(std.json.encode(preview.inserts))
+    if !image.is_empty() {
+        output.push(",\"image\":")
+        output.push(std.json.encode(image))
+    }
+    output.push("}")
+    output
+}
+
+@derive(Copy)
+priv struct Point {
+    priv x: f64
+    priv y: f64
+    priv z: f64 = 0.0
+}
+
+priv fn point(v: Vec<f64>) -> Point fails { Invalid } {
+    if v.len() != 2 && v.len() != 3 { fail Invalid { why: "Expected XY or XYZ coordinates" } }
+    Point { x: v[0], y: v[1], z: if v.len() == 3 { v[2] } else { 0.0 } }
+}
+
+priv fn xyz(p: Point) -> Vec<f64> fails { Invalid } {
+    if !(p.x.abs() <= 100_000_000.0 && p.y.abs() <= 100_000_000.0 && p.z.abs() <= 100_000_000.0) {
+        fail Invalid { why: "Coordinates exceed 100000000 mm. Check scale and origin." }
+    }
+    [p.x, p.y, p.z]
+}
+
+priv fn distance(a: Point, b: Point) -> f64 {
+    std.f64.hypot(std.f64.hypot(a.x - b.x, a.y - b.y), a.z - b.z)
+}
+
+priv fn metadata(path: Path, index: u64, count: u64) -> str {
+    let fields = ""
+    if !path.id.is_empty() {
+        let id = if count > 1 { "${path.id}-$index" } else { path.id.clone() }
+        fields.push(",\"id\":")
+        fields.push(std.json.encode(id))
+    }
+    if !path.tag.is_empty() {
+        fields.push(",\"tag\":")
+        fields.push(std.json.encode(path.tag))
+    }
+    if !path.material.is_empty() {
+        fields.push(",\"material\":")
+        fields.push(std.json.encode(path.material))
+    }
+    fields
+}
+
+priv fn curve(mut preview: Preview, points: Vec<Point>, path: Path) fails { Invalid } {
+    let vertices: Vec<Vec<f64>> = []
+    for p in points { vertices.push(xyz(p)?) }
+    let body = "{\"op\":\"curve\",\"points\":"
+    body.push(std.json.encode(vertices))
+    body.push(",\"closed\":")
+    body.push(std.json.encode(path.closed))
+    body.push(metadata(path, 0, 1))
+    body.push("}")
+    emit(mut preview, move body)?
+}
+
+priv fn trace_path(mut preview: Preview, req: Request, path: Path, points: Vec<Point>) fails { Invalid } {
+    let count = points.len()
+    if count < 2 || count > 1024 || (path.closed && count < 3) {
+        fail Invalid { why: "Need 2 to 1024 points per path, at least 3 for a closed path" }
+    }
+    let segments = if path.closed { count } else { count - 1 }
+    if !path.openings.is_empty() && (segments != 1 || path.kind != "wall") {
+        fail Invalid { why: "Give each wall with openings its own two-point path" }
+    }
+    let length: f64 = 0.0
+    for i in 0..segments {
+        let d = distance(points[i], points[(i + 1) % count])
+        if d < 0.0254 { fail Invalid { why: "Edge below SketchUp tolerance. Remove repeated points or check scale." } }
+        length += d
+    }
+    if path.length_mm is .Some(expected) && (expected - length).abs() > 0.1 {
+        warn(mut preview, "Path ${path.id} measures $length mm but is labelled $expected mm. Check calibration.")
+    }
+    if path.kind == "curve" {
+        curve(mut preview, points, path)?
+        return
+    }
+    if path.kind != "wall" { fail Invalid { why: "Path kind must be wall or curve" } }
+    if path.height.is_none() && req.height.is_none() { warn(mut preview, "Missing wall height. Assumed 2700 mm.") }
+    if path.thickness.is_none() && req.thickness.is_none() { warn(mut preview, "Missing wall thickness. Assumed 150 mm.") }
+    let height: f64 = path.height ?? (req.height ?? 2700.0)
+    let thickness: f64 = path.thickness ?? (req.thickness ?? 150.0)
+    if height < 0.1 || thickness < 0.1 || height > 100_000_000.0 || thickness > 100_000_000.0 {
+        fail Invalid { why: "Wall height and thickness must be between 0.1 and 100000000 mm" }
+    }
+    for i in 0..segments {
+        let a = points[i]
+        let b = points[(i + 1) % count]
+        if a.z != b.z { fail Invalid { why: "Wall endpoints must be at the same elevation" } }
+        let run = distance(a, b)
+        if run < 0.1 || run > 100_000_000.0 { fail Invalid { why: "Wall length out of range. Verify the scale." } }
+        preview.lengths.push(run)
+        let body = "{\"op\":\"wall\",\"start\":"
+        body.push(std.json.encode(xyz(a)?))
+        body.push(",\"end\":")
+        body.push(std.json.encode(xyz(b)?))
+        body.push(",\"height\":")
+        body.push(std.json.encode(height))
+        body.push(",\"thickness\":")
+        body.push(std.json.encode(thickness))
+        body.push(metadata(path, i + 1, segments))
+        if !path.room.is_empty() {
+            body.push(",\"room\":")
+            body.push(std.json.encode(path.room))
+        }
+        if !path.openings.is_empty() {
+            body.push(",\"openings\":")
+            body.push(std.json.encode(path.openings))
+        }
+        body.push("}")
+        emit(mut preview, move body)?
+    }
+}
+
+priv fn targets_existing(op: std.json.Value) -> bool {
+    if op.get_view("path").is_some() || op.get_view("paths").is_some() || op.get_view("panel_path").is_some() {
+        return true
+    }
+    if op.get_view("openings") is .Some(openings) {
+        for i in 0..openings.len() {
+            if openings.at_view(i) is .Some(hole) && hole.get_view("panel_path").is_some() { return true }
+        }
+    }
+    false
+}
+
+priv fn creation(op: std.json.Value) -> bool {
+    let name = (op.get("op") ?? std.json.Value.Null).as_str() ?? ""
+    if targets_existing(op) { return false }
+    if op.get_view("elements") is .Some(items) {
+        for i in 0..items.len() {
+            if items.at_view(i) is .Some(child) && targets_existing(child) { return false }
+        }
+    }
+    match name {
+        "wall" | "room" | "floor" | "stairs" | "roof" | "column" | "trim" |
+        "railing" | "finish" | "furniture" | "storey" | "box" | "curve" |
+        "arc" | "circle" | "bezier" | "profile" | "sweep" | "loft" | "mesh" => true,
+        _ => false,
+    }
+}
+
+priv fn interpret(mut preview: Preview, req: Request, origin: Point) fails { Invalid } {
+    let traced = req.op == "trace_image"
+    if traced {
+        if req.reference is .Some(refline) {
+            if req.scale_mm.is_some() { fail Invalid { why: "Specify either scale_mm or reference" } }
+            let a = point(refline.a)?
+            let b = point(refline.b)?
+            let pixels = std.f64.hypot(a.x - b.x, a.y - b.y)
+            if pixels <= 0.0 { fail Invalid { why: "Reference endpoints must be distinct" } }
+            preview.scale = refline.distance_mm / pixels
+        } else {
+            preview.scale = req.scale_mm ?? 0.0
+        }
+        if !(preview.scale > 0.0 && preview.scale <= 100_000_000.0) {
+            fail Invalid { why: "Calibrate image paths with a known reference distance or positive scale_mm per pixel" }
+        }
+        warn(mut preview, "Verify image calibration and traced dimensions against the source before applying.")
+    } else if req.op == "interpret_plan" {
+        warn(mut preview, "Confirm interpreted dimensions and openings with the designer before applying.")
+    } else if req.op != "dimensioned_plan" {
+        fail Invalid { why: "Unknown drawing operation" }
+    }
+    let sy = if traced && req.y_down { -preview.scale } else { preview.scale }
+    for path in req.paths {
+        let vertices: Vec<Point> = []
+        for coords in path.points {
+            let p = point(coords)?
+            vertices.push(Point { x: origin.x + p.x * preview.scale, y: origin.y + p.y * sy, z: origin.z + p.z })
+        }
+        trace_path(mut preview, req, path, vertices)?
+    }
+    for op in req.ops {
+        if !creation(op) { fail Invalid { why: "Extra plan ops must create geometry without editing existing objects." } }
+        emit(mut preview, op.encode())?
+    }
+    if preview.ops.is_empty() { fail Invalid { why: "Supply at least one path or model creation operation" } }
+}
+
+pub fn plan(input: str) -> str needs { std.sys.Fs } {
+    let req = std.json.decode<Request>(input) catch {
+        e => return "{\"error\":\"Invalid drawing request at byte ${e.at}\"}"
+    }
+    let preview = Preview { warnings: req.uncertainties.clone() }
+    try {
+        let origin = point(req.origin)?
+        if req.op == "dxf" {
+            read_dxf(mut preview, req, origin)?
+        } else {
+            interpret(mut preview, req, origin)?
+        }
+        stringify(preview, req.image)
+    } catch { e => "{\"error\":${std.json.encode(e.why)}}" }
+}

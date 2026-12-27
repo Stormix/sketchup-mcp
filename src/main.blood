@@ -1,0 +1,167 @@
+namespace skp
+
+priv struct Work {
+    priv call: mcp.CallId
+    priv name: str
+    priv arguments: str
+    priv key: str
+}
+
+priv enum Message {
+    Line { bytes: std.bytes.Bytes }
+    Oversized
+    End
+    Done { call: mcp.CallId, reply: str }
+}
+
+priv fn reader(events: std.sync.Channel<Message>) needs { std.sys.Stdio } {
+    let framer = mcp.LineFramer.new(mcp.DEFAULT_MAX_MESSAGE_BYTES) catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); return }
+    }
+    let input = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        input.clear()
+        let n = std.sys.Stdio.read_in_max(mut input, 65536) ?? 0
+        if n == 0 { break }
+        let offset: u64 = 0
+        while offset < n {
+            match framer.feed(input.view_range(offset, n), mut line) {
+                .Line(consumed) => {
+                    offset += consumed
+                    if events.send(.Line(std.mem.replace(mut line, std.bytes.Bytes.new()))).is_err() { return }
+                }
+                .TooLong(consumed) => {
+                    offset += consumed
+                    if events.send(.Oversized).is_err() { return }
+                }
+                .NeedMore => break,
+            }
+        }
+    }
+    match framer.finish_into(mut line) {
+        .Line => { let _ = events.send(.Line(line)) }
+        .TooLong => { let _ = events.send(.Oversized) }
+        .Empty => ()
+    }
+}
+
+priv fn work(jobs: std.sync.Channel<Work>, events: std.sync.Channel<Message>, agent: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, skp.transport.Pool, skp.offline.Sdk } {
+    loop {
+        let item = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        let response = run_call(item, agent)
+        if events.send(.Done { call: item.call, reply: response }).is_err() { break }
+    }
+}
+
+priv fn progress(mut session: mcp.Session, id: mcp.CallId, value: f64, text: str) {
+    let _ = session.notify_progress(id, mcp.Progress { progress: value, total: .Some(2.0), message: .Some(text.clone()) })
+}
+
+priv fn serve(mut session: mcp.Session, events: std.sync.Channel<Message>, jobs: std.sync.Channel<Work>, agent: str)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, skp.transport.Pool, std.sys.Process } fails { mcp.stdio.Error } {
+    let runner = mcp.stdio.Runner.new()
+    let pending = Map.new<mcp.CallId, Request>()
+    let closed = false
+    let serial: u64 = 0
+    while !closed || pending.len() > 0 {
+        let message = events.recv() catch { std.sync.ChannelClosed {} => break }
+        match move message {
+            .End => { closed = true }
+            .Oversized => session.reject_oversized(),
+            .Done { call, reply } => {
+                let _ = pending.remove(call)
+                progress(mut session, call, 2.0, "Complete")
+                let _ = session.reply_tool(call, tool_result(reply))
+            }
+            .Line { bytes } => {
+                if session.feed(bytes.view_of()) is .Some(event) {
+                    match move event {
+                        .CallTool(call) => {
+                            serial += 1
+                            let args = parse(call.arguments_raw)
+                            let key = field(args, "id").as_str() ?? "$agent-$serial"
+                            let req = Request { agent: agent.clone(), id: key.clone(), target: string(args, "session"), diagnostics: false }
+                            let control = call.name == "sketchup_session" && string(args, "action") == "cancel"
+                            if control {
+                                let error = skp.schema.check(call.arguments_raw, tool_schema(call.name))
+                                let reply = if !error.is_empty() || req.target.is_empty() || string(args, "id").is_empty() {
+                                    problem("Cancel requires session and id")
+                                } else { live(req, "cancel", "") }
+                                let _ = session.reply_tool(call.id, tool_result(reply))
+                            } else {
+                                let task = Work { call: call.id, key, name: call.name.clone(), arguments: call.arguments_raw.clone() }
+                                if jobs.try_send(move task).is_ok() {
+                                    pending.insert(call.id, move req)
+                                    progress(mut session, call.id, 1.0, "Processing local request")
+                                } else {
+                                    let _ = session.reply_tool(call.id, tool_result(problem("Local queue is full")))
+                                }
+                            }
+                        }
+                        .ReadResource(request) => resource(mut session, request),
+                        .Cancelled { call: .Some(id), .. } => {
+                            if pending.lookup(id) is .Some(req) {
+                                if !req.target.is_empty() { let _ = live(req, "cancel", "") }
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        if !runner.flush(mut session)? { break }
+    }
+}
+
+priv fn server() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, skp.transport.Pool, skp.offline.Sdk } {
+    let random = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("Agent ID generation failed"); return 1 }
+    }
+    let agent = std.text.to_hex(random)
+    let config = mcp.Session.Config { instructions: .Some(INSTRUCTIONS), max_in_flight: 16, ..mcp.Session.Config.new("sketchup-mcp", "0.1.0") }
+    let session = try { mcp.Session.new(move config, catalog()?)? } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); return 1 }
+    }
+    let jobs = std.sync.Channel.new<Work>(12)
+    let events = std.sync.Channel.new<Message>(16)
+    let status = scope {
+        let input = fork {
+            reader(events)
+            let _ = events.send(.End)
+        }
+        let a = fork { work(jobs, events, agent) }
+        let b = fork { work(jobs, events, agent) }
+        let code: u8 = try {
+            serve(mut session, events, jobs, agent)?
+            0
+        } catch {
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+        }
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(events)
+        std.tasks.Task.join_ok(move input)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        code
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move events)
+    status
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, skp.offline.Sdk } {
+        let args = std.os.args()
+        if args.len() > 0 {
+            if args[0] == "--offline-worker" { return skp.offline.worker() }
+            if args[0] == "--version" { std.sys.Stdio.eprintln("sketchup-mcp 0.1.0 (Blood 0.0.25)"); return 0 }
+            std.sys.Stdio.eprintln("Usage: sketchup-mcp.exe [--version]")
+            return 2
+        }
+        provide { std.sys.Env.Snapshot, std.tasks.PoolTasks, skp.transport.Pool.Live } {
+            server()
+        }
+    }
+}

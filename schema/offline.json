@@ -1,0 +1,28 @@
+[
+  {
+    "op": "sdk_status",
+    "action": "offline",
+    "description": "Check the configured standalone SketchUp C SDK and report its API version in an isolated worker. No live SketchUp connection is required.",
+    "properties": {},
+    "required": []
+  },
+  {
+    "op": "inspect",
+    "action": "offline",
+    "description": "Read an existing local SKP without saving. Report version, load warnings, world bounds in mm, root geometry, definition counts, tags, materials and scenes.",
+    "properties": {
+      "path":{"type":"string","minLength":7,"maxLength":32000}
+    },
+    "required": ["path"]
+  },
+  {
+    "op": "generate",
+    "action": "offline",
+    "description": "Build a new editable SKP at an unused absolute local path. Plan operations that yield boxes, profiles, curves, meshes or assemblies. Reopen and verify geometry before publishing the new file. Live edits and procedures require the RBZ.",
+    "properties": {
+      "path":{"type":"string","minLength":7,"maxLength":32000},
+      "operations":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"object","properties":{"op":{"type":"string","minLength":1}},"required":["op"]}}
+    },
+    "required": ["path","operations"]
+  }
+]

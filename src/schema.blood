@@ -1,0 +1,187 @@
+namespace skp.schema
+
+priv struct Entry {
+    priv domain: str
+    priv action: str
+    priv summary: str
+    priv rule: str
+}
+
+pub fn domain(op: str) -> str { lookup(op).domain }
+
+pub fn search(query: str) -> str {
+    let term = std.text.lower(query.trim())
+    let exact = !domain(term).is_empty()
+    let rows: Vec<str> = []
+    for op in names() {
+        if exact && op != term { continue }
+        let entry = lookup(op)
+        if term.is_empty() {
+            rows.push(entry.summary)
+        } else if exact || std.text.lower(entry.summary).contains(term) {
+            let row = entry.summary[0..entry.summary.len() - 1].clone()
+            row.push(r#","schema":"#)
+            row.push(entry.rule)
+            row.push("}")
+            rows.push(move row)
+        }
+    }
+    let output = r#"{"operations":["#
+    output.push(std.text.join(rows, ","))
+    output.push("]}")
+    move output
+}
+
+priv fn object_fields(mut p: std.json.Pull, rule: std.json.Cursor, path: str, depth: u64, inherited: bool) -> str fails { std.json.Bad } {
+    p.enter_object()?
+    let seen: Vec<str> = []
+    let extra = rule.bool_or("additionalProperties", true)?
+    let properties = rule.get_field("properties")? ?? std.json.Cursor.new("{}")
+    while p.next_field_key()? is .Some(raw) {
+        if seen.len() >= 1024 || raw.len() > 1024 { return "$path exceeds object key limits" }
+        let key = std.json.key_str(raw)?
+        let here = "$path.$key"
+        if seen.contains(key) { return "$here is duplicated" }
+        let child = properties.get_field(key)?
+        if child.is_none() && !extra { return "$here is unknown" }
+        seen.push(key.clone())
+        let error = value(mut p, child ?? std.json.Cursor.new("{}"), here, depth + 1)?
+        if !error.is_empty() { return error.clone() }
+    }
+    if rule.get_field("required")? is .Some(required) {
+        let keys = required
+        while keys.next_elem()? is .Some(item) {
+            let key = item.as_str()?
+            if inherited && key == "height" { continue }
+            if !seen.contains(key) { return "$path.$key is required" }
+        }
+    }
+    ""
+}
+
+priv fn array_items(mut p: std.json.Pull, rule: std.json.Cursor, path: str, depth: u64) -> str fails { std.json.Bad } {
+    p.enter_array()?
+    let item = rule.get_field("items")? ?? std.json.Cursor.new("{}")
+    let min = rule.u64_or("minItems", 0)?
+    let max = rule.u64_or("maxItems", std.u64.MAX)?
+    let count: u64 = 0
+    while p.next_elem_kind()? is .Some(_) {
+        if count >= max { return "$path allows at most $max items" }
+        let here = "$path[$count]"
+        let error = value(mut p, item, here, depth + 1)?
+        if !error.is_empty() { return error.clone() }
+        count += 1
+    }
+    if count < min { return "$path requires at least $min items" }
+    ""
+}
+
+priv fn range_error(n: f64, rule: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
+    if !n.is_finite() { return "$path must be finite" }
+    if rule.opt_f64("minimum")? is .Some(lo) {
+        if n < lo { return "$path must be at least $lo" }
+    }
+    if rule.opt_f64("maximum")? is .Some(hi) {
+        if n > hi { return "$path must be at most $hi" }
+    }
+    if rule.opt_f64("exclusiveMinimum")? is .Some(lo) {
+        if n <= lo { return "$path must exceed $lo" }
+    }
+    if rule.opt_f64("exclusiveMaximum")? is .Some(hi) {
+        if n >= hi { return "$path must be less than $hi" }
+    }
+    ""
+}
+
+priv fn enum_error<T: std.Json + std.Eq>(x: T, rule: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
+    if rule.get_field("enum")? is .Some(choices) {
+        let items = choices
+        while items.next_elem()? is .Some(item) {
+            if item.decode<T>()? == x { return "" }
+        }
+        return "$path is outside the allowed choices"
+    }
+    ""
+}
+
+priv fn value(mut p: std.json.Pull, rule: std.json.Cursor, path: str, depth: u64) -> str fails { std.json.Bad } {
+    if depth > 32 { return "$path exceeds 32 levels" }
+    let kind = p.peek_kind()?
+    let expected = rule.str_or("type", "")?
+    let valid = match expected {
+        "" => true,
+        "object" => kind is .Object,
+        "array" => kind is .Array,
+        "boolean" => kind is .Bool,
+        "number" | "integer" => kind is .Number,
+        "string" => kind is .Str,
+        "null" => kind is .Null,
+        _ => false,
+    }
+    if !valid { return "$path must have type $expected" }
+    match kind {
+        .Object => object_fields(mut p, rule, path, depth, false)?,
+        .Array => array_items(mut p, rule, path, depth)?,
+        .Null => { p.read_null()?; "" },
+        .Bool => enum_error(p.read_bool()?, rule, path)?,
+        .Number => {
+            let n = if expected == "integer" { p.read_i64()?.to_f64() } else { p.read_f64()? }
+            let error = range_error(n, rule, path)?
+            if !error.is_empty() { return error.clone() }
+            enum_error(n, rule, path)?
+        },
+        .Str => {
+            let text = p.read_str()?
+            let min = rule.u64_or("minLength", 0)?
+            let max = rule.u64_or("maxLength", std.u64.MAX)?
+            if min > 0 || text.len() > max {
+                let size: u64 = 0
+                for _c in text.chars() { size += 1 }
+                if size < min { return "$path requires at least $min characters" }
+                if size > max { return "$path allows at most $max characters" }
+            }
+            enum_error(text, rule, path)?
+        },
+    }
+}
+
+priv fn evaluate(input: str, schema: str, path: str) -> str fails { std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(input, .Reject)
+    let rule = std.json.Cursor.new(schema)
+    let error = value(mut p, rule, path, 0)?
+    if !error.is_empty() { return error.clone() }
+    if !p.at_end() { return "$path has trailing data" }
+    ""
+}
+
+pub fn check(input: str, schema: str) -> str {
+    evaluate(input, schema, "arguments") catch { err => err.format() }
+}
+
+priv fn operation(input: str, action: str) -> str fails { std.json.Bad } {
+    let data = std.json.Cursor.new(input)
+    let op = data.field("op")?.as_str()?
+    let entry = lookup(op)
+    if entry.domain.is_empty() { return "Unknown operation. Search the operation catalog." }
+    if entry.action != action { return "$op requires ${entry.action}" }
+    let error = evaluate(input, entry.rule, op)?
+    if !error.is_empty() || op != "storey" { return error.clone() }
+    // A storey supplies the height of walls, rooms, columns and stairs.
+    let children = data.field("elements")?
+    let index: u64 = 0
+    while children.next_elem()? is .Some(child) {
+        let name = child.field("op")?.as_str()?
+        let item = lookup(name)
+        let inherited = name == "wall" || name == "room" || name == "column" || name == "stairs"
+        let p = child.to_pull()?
+        let here = "storey.elements[$index]"
+        let issue = object_fields(mut p, std.json.Cursor.new(item.rule), here, 0, inherited)?
+        if !issue.is_empty() { return issue.clone() }
+        index += 1
+    }
+    ""
+}
+
+pub fn validate(input: str, action: str) -> str {
+    operation(input, action) catch { err => err.format() }
+}

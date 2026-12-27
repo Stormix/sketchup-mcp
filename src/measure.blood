@@ -1,0 +1,51 @@
+namespace skp
+
+priv fn measured(req: Request, operation: str, filter: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, skp.transport.Pool, std.sys.Process } {
+    let base = if filter.is_null() { parse(r#"{"op":"query"}"#) } else { filter.clone() }
+    let err = skp.schema.validate(base.encode(), "query")
+    if !err.is_empty() { return problem(err) }
+    if string(base, "op") != "query" { return problem("Analysis needs a query operation") }
+    for key in ["cursor", "limit", "revision", "fields"] {
+        if base.get_view(key).is_some() { return problem("Analysis controls $key automatically") }
+    }
+    let fields = r#"["path","type","name","kind","room","material","tag","dimensions_mm","bounds_mm","local_bounds_mm","area_m2","net_front_area_m2","volume_m3","length_m","solid","boundary_edges","nonmanifold_edges","duplicate_faces","direct_faces","material_areas_m2","opening_count","parameters","transform"]"#
+    let rows: Vec<str> = []
+    let cursor: u64 = 0
+    let revision: u64 = 0
+    let bytes: u64 = 0
+    let active = req.clone()
+    let pages: u64 = 0
+    let bridge: u64 = 0
+    loop {
+        let pinned = if pages == 0 { "" } else { ",\"revision\":$revision" }
+        let query = extend_object(base, "\"fields\":$fields,\"limit\":250,\"cursor\":$cursor$pinned")
+        let start = std.perf.now_ns()
+        let raw = live(active, "query", ",\"ops\":[$query]")
+        bridge += std.perf.now_ns() - start
+        let reply = parse(raw)
+        if field(reply, "ok") != .Bool(true) { return raw }
+        let .Some(rev) = field(reply, "revision").as_u64() else { return problem("Missing model revision") }
+        let target = string(reply, "session")
+        if pages > 0 && (target != active.target || revision != rev) { return problem("Model changed during analysis") }
+        active.target = target
+        revision = rev
+        let page = field(reply, "results").at(0) ?? .Null
+        let items = field(page, "items")
+        if !items.is_array() { return problem("Missing query results") }
+        for i in 0..items.len() {
+            let row = (items.at(i) ?? .Null).encode()
+            bytes += row.len()
+            if bytes > 33554432 { return problem("Analysis exceeds 32 MiB. Narrow the query.") }
+            rows.push(move row)
+        }
+        pages += 1
+        let next = field(page, "next_cursor")
+        if next.is_null() { break }
+        let n = next.as_u64() ?? 0
+        if n <= cursor || pages >= 256 { return problem("Invalid or excessive pagination. Narrow the query.") }
+        cursor = n
+    }
+    let output = skp.analysis.analyze(operation, "[${std.text.join(rows, ",")}]")
+    let info = if req.diagnostics { ",\"pages\":$pages,\"bridge_roundtrip_ms\":${bridge.to_f64() / 1000000.0}" } else { "" }
+    extend_object(parse(output), "\"session\":${std.json.encode(active.target)},\"revision\":$revision$info")
+}

@@ -1,0 +1,266 @@
+[
+  {
+    "op": "box",
+    "description": "Build an axis-aligned solid box using positive [width,depth,height] and optional lower corner in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "size": {"type":"array","items":{"type":"number","minimum":0.0254,"maximum":100000000},"minItems":3,"maxItems":3}
+    },
+    "required": ["size"]
+  },
+  {
+    "op": "curve",
+    "description": "Draw a connected polyline or closed curve from ordered XYZ points in mm. Omit a repeated closing point.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":2,"maxItems":1024},
+      "closed": {"type":"boolean"}
+    },
+    "required": ["points"]
+  },
+  {
+    "op": "arc",
+    "description": "Draw a circular arc from the projected X axis in the plane normal to normal (+Z by default). Angles in degrees, positive counterclockwise.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "center": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "radius": {"type":"number","minimum":0.0254,"maximum":100000000},
+      "normal": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "start_deg": {"type":"number","minimum":-100000000,"maximum":100000000},
+      "sweep_deg": {"type":"number","minimum":-360,"maximum":360},
+      "segments": {"type":"integer","minimum":3,"maximum":360}
+    },
+    "required": ["center","radius","sweep_deg"]
+  },
+  {
+    "op": "circle",
+    "description": "Draw a segmented circle in a plane normal to normal (+Z by default). The default resolution is 48 segments.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "center": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "radius": {"type":"number","minimum":0.0254,"maximum":100000000},
+      "normal": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "segments": {"type":"integer","minimum":3,"maximum":360}
+    },
+    "required": ["center","radius"]
+  },
+  {
+    "op": "bezier",
+    "description": "Draw a cubic Bézier curve from four control points, including both endpoints.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":4,"maxItems":4},
+      "segments": {"type":"integer","minimum":3,"maximum":360}
+    },
+    "required": ["points"]
+  },
+  {
+    "op": "profile",
+    "description": "Draw a simple closed planar polygon. Supply signed height (mm) to extrude along its normal. Omit the repeated closing vertex.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":512},
+      "height": {"type":"number","minimum":-100000000,"maximum":100000000}
+    },
+    "required": ["points"]
+  },
+  {
+    "op": "fillet",
+    "description": "Round one or more corners of a planar polygon with tangent arcs before optional extrusion. Zero-based corners default to all vertices.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":512},
+      "radius": {"type":"number","minimum":0.0254,"maximum":100000000},
+      "corners": {"type":"array","items":{"type":"integer","minimum":0,"maximum":511},"minItems":1,"maxItems":512},
+      "segments": {"type":"integer","minimum":1,"maximum":64},
+      "height": {"type":"number","minimum":-100000000,"maximum":100000000}
+    },
+    "required": ["points","radius"]
+  },
+  {
+    "op": "chamfer",
+    "description": "Bevel one or more corners by an equal distance along adjacent edges before optional extrusion. Zero-based corners default to all vertices.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":512},
+      "distance": {"type":"number","minimum":0.0254,"maximum":100000000},
+      "corners": {"type":"array","items":{"type":"integer","minimum":0,"maximum":511},"minItems":1,"maxItems":512},
+      "height": {"type":"number","minimum":-100000000,"maximum":100000000}
+    },
+    "required": ["points","distance"]
+  },
+  {
+    "op": "sweep",
+    "description": "Sweep a planar profile along a rail beginning in its plane. Set native for a supported editable Follow Me procedure.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "points": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":512},
+      "rail": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":2,"maxItems":1024},
+      "native": {"type":"boolean"}
+    },
+    "required": ["points","rail"]
+  },
+  {
+    "op": "loft",
+    "description": "Join planar rings with matching vertex counts and winding into a closed solid. List corresponding points in order.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "sections": {"type":"array","items":{"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":512},"minItems":2,"maxItems":64}
+    },
+    "required": ["sections"]
+  },
+  {
+    "op": "mesh",
+    "description": "Build a closed, consistently wound solid from XYZ vertices and zero-based polygon indices. Set solid=false to permit an open surface.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "vertices": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":3,"maxItems":1024},
+      "faces": {"type":"array","items":{"type":"array","items":{"type":"integer","minimum":0,"maximum":1023},"minItems":3,"maxItems":512},"minItems":1,"maxItems":2048},
+      "solid": {"type":"boolean"}
+    },
+    "required": ["vertices","faces"]
+  },
+  {
+    "op": "joinery",
+    "description": "Subtract a rectangular mortise or dado, or union a tenon with a target solid in its parent axes. Clearance expands cuts or shrinks tenons on every side.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "size": {"type":"array","items":{"type":"number","minimum":0.0254,"maximum":100000000},"minItems":3,"maxItems":3},
+      "kind": {"type":"string","enum":["mortise","tenon","dado"]},
+      "clearance": {"type":"number","minimum":0,"maximum":100000000}
+    },
+    "required": ["path","origin","size","kind"]
+  },
+  {
+    "op": "array",
+    "description": "Repeat a component in a line at step [dx,dy,dz] or about a center and axis by angle_deg per copy. Count includes the original.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "count": {"type":"integer","minimum":2,"maximum":512},
+      "step": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "center": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "axis": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "angle_deg": {"type":"number","minimum":-100000000,"maximum":100000000}
+    },
+    "required": ["path","count"]
+  },
+  {
+    "op": "mirror",
+    "description": "Reflect the target across a plane through origin, perpendicular to normal. Use copy=true to keep the original.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "normal": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "copy": {"type":"boolean"}
+    },
+    "required": ["path","normal"]
+  },
+  {
+    "op": "align",
+    "description": "Translate a measured anchor from one point to another, optionally rotating a source direction onto a target direction around the destination.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "from": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "to": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "from_direction": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
+      "to_direction": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3}
+    },
+    "required": ["path","from","to"]
+  },
+  {
+    "op": "transform",
+    "description": "Apply an invertible, affine 4×4 column-major matrix, with translation in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "matrix": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":16,"maxItems":16}
+    },
+    "required": ["path","matrix"]
+  },
+  {
+    "op": "copy_along",
+    "description": "Repeat a component at equal distances along a polyline. Its anchor starts at the first point. Use parameters.count. Set native for a 2027 Copy Along procedure with additional parameters.",
+    "action": "apply",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":160},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "tag": {"type":"string","minLength":1,"maxLength":255},
+      "material": {"type":"string","minLength":1,"maxLength":255},
+      "path": {"type":"string","minLength":1,"maxLength":2048},
+      "rail": {"type":"array","items":{"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},"minItems":2,"maxItems":1024},
+      "native": {"type":"boolean"},
+      "parameters": {"properties":{"reverse":{"type":"boolean"},"placement_mode":{"enum":["entire_curve","segments","corners"],"type":"string"},"distribution":{"enum":["count","distance","gap"],"type":"string"},"count":{"maximum":512,"minimum":2,"type":"integer"},"distance":{"maximum":100000000,"minimum":0.0254,"type":"number"},"gap":{"maximum":100000000,"minimum":0,"type":"number"},"exact_spacing":{"type":"boolean"},"orientation":{"enum":["none","stairlike","roadlike"],"type":"string"},"margin_mode":{"enum":["absolute","relative"],"type":"string"},"smooth_corners":{"type":"boolean"}},"additionalProperties":false,"type":"object"}
+    },
+    "required": ["path","rail"]
+  }
+]

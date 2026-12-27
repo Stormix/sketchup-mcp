@@ -1,0 +1,114 @@
+namespace skp.recovery
+
+// Two clients plan against revision zero, each with a stable apply and Undo ID.
+// A human may intervene once. Repeating an action models retries after lost replies.
+@derive(Copy, Eq, Hash)
+priv enum Client { Neither, A, B }
+
+@derive(Copy, Eq, Hash)
+priv struct State {
+    priv revision: u64 = 0
+    priv additions: u64 = 0
+    priv winner: Client = .Neither
+    priv human: u64 = 0
+}
+
+priv fn key(s: State) -> str {
+    let owner = match s.winner { .Neither => "", .A => "a", .B => "b" }
+    "${s.revision}/${s.additions}/$owner/${s.human}"
+}
+
+priv fn commands() -> Vec<str> {
+    ["apply_a", "apply_b", "undo_a", "undo_b", "receipt_a", "receipt_b", "human",
+        "wrong_session", "reuse_id", "cancel_early", "cancel_during", "fail", "selections"]
+}
+
+@derive(Copy)
+priv struct Protocol { priv ignore_revision: bool = false }
+
+priv fn respond(model: Protocol, mut s: State, command: str) -> str {
+    let who = if command.ends_with("_b") { Client.B } else { Client.A }
+    match command {
+        "apply_a" | "apply_b" => {
+            if s.winner == who { return "replay1" }
+            if s.revision != 0 && !model.ignore_revision { return "stale" }
+            s.winner = who
+            s.additions += 1
+            s.revision += 1
+            "ok1"
+        }
+        "undo_a" | "undo_b" => {
+            if s.winner == who && s.additions == 0 { return "replay2" }
+            if s.revision != 1 { return "stale" }
+            if s.winner != who { return "owner" }
+            s.revision += 1
+            s.additions = 0
+            "ok2"
+        }
+        "receipt_a" | "receipt_b" => if s.winner == who { "replay1" } else { "missing" },
+        "human" => {
+            if s.human == 0 {
+                s.human = 1
+                s.revision += 1
+            }
+            "ok"
+        }
+        "wrong_session" => "session",
+        "reuse_id" => if s.winner is .A { "conflict" } else { "stale" },
+        "cancel_early" | "cancel_during" => "cancelled",
+        "fail" => "failed",
+        "selections" => "ok",
+        _ => "unknown",
+    }
+}
+
+impl verify.Model<State, str> for Protocol {
+    fn init(_model: Self, mut out: Vec<State>) { out.push(State {}) }
+    fn actions(_model: Self, _s: State, mut out: Vec<str>) {
+        for command in commands() { out.push(command.clone()) }
+    }
+    fn step(model: Self, s: State, command: str) -> Option<State> {
+        let next = s
+        let _ = respond(model, mut next, command)
+        .Some(next)
+    }
+    fn check(_model: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.additions > 1 || (s.winner is .Neither && s.additions != 0) {
+            broken.push(verify.FailureId.invariant("apply", .Custom("conflicting edits committed")))
+        }
+        let commits: u64 = if s.winner is .Neither { 0 } else if s.additions == 0 { 2 } else { 1 }
+        if s.revision != s.human + commits {
+            broken.push(verify.FailureId.invariant("revision", .Custom("unaccounted mutation")))
+        }
+    }
+}
+
+impl verify.Named<str> for Protocol {
+    fn action_name(_model: Self, command: str) -> str { command.clone() }
+}
+
+test "all reachable recovery transitions match synthetic Ruby Session and Job observations" {
+    let protocol = Protocol {}
+    let spec = verify.spec<Protocol, State, str>(protocol)
+    let space = spec.explore(.{ name: "recovery", deadlock: true })
+    let trace = provide { std.sys.Host } { std.sys.Fs.read_text("tests/recovery.json")? }
+    let rows = std.json.decode<Map<str, Map<str, str>>>(trace)?
+    assert space.states_len() == 10 && rows.len() == space.states_len()
+    let actions = commands()
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        let observed = rows.get(key(s))?
+        assert observed.len() == actions.len()
+        for command in actions {
+            let next = s
+            let reply = respond(protocol, mut next, command)
+            assert observed.get(command)? == "$reply ${key(next)}"
+        }
+    }
+}
+
+test "removing the revision guard lets two clients commit the same revision" {
+    let mutant = verify.spec<Protocol, State, str>(Protocol { ignore_revision: true })
+    let proof = mutant.try_explore(.{ name: "missing revision guard", max_states: .Some(64) }).verdict
+    verify.breaks("stale commit", proof, op: .Some("apply"), kind: .Some(.Custom("conflicting edits committed"))).assert_caught()
+}

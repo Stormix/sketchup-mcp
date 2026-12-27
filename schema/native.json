@@ -1,0 +1,106 @@
+[
+  {
+    "op": "push_pull",
+    "description": "Extrude one face along its normal by a signed distance in mm. Supply a face path or a component containing exactly one face.",
+    "action": "apply",
+    "properties": {
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "distance": {"maximum":100000000,"minimum":-100000000,"type":"number"}
+    },
+    "required": ["path","distance"]
+  },
+  {
+    "op": "instance",
+    "description": "Create an instance sharing the source definition, applying a relative column-major matrix in parent axes with translation in mm.",
+    "action": "apply",
+    "properties": {
+      "id": {"maxLength":160,"minLength":1,"type":"string"},
+      "name": {"maxLength":255,"minLength":1,"type":"string"},
+      "tag": {"maxLength":255,"minLength":1,"type":"string"},
+      "material": {"maxLength":255,"minLength":1,"type":"string"},
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "matrix": {"items":{"maximum":100000000,"minimum":-100000000,"type":"number"},"minItems":16,"maxItems":16,"type":"array"}
+    },
+    "required": ["path","matrix"]
+  },
+  {
+    "op": "group",
+    "description": "Group distinct sibling groups and component instances in one editing context.",
+    "action": "apply",
+    "properties": {
+      "id": {"maxLength":160,"minLength":1,"type":"string"},
+      "name": {"maxLength":255,"minLength":1,"type":"string"},
+      "tag": {"maxLength":255,"minLength":1,"type":"string"},
+      "material": {"maxLength":255,"minLength":1,"type":"string"},
+      "paths": {"items":{"maxLength":2048,"minLength":1,"type":"string"},"minItems":1,"maxItems":512,"type":"array"}
+    },
+    "required": ["paths"]
+  },
+  {
+    "op": "union",
+    "description": "Merge the two solids. Replaces both sibling solids with one result. Set native for a 2027 Solid Tools procedure with editable inputs.",
+    "action": "apply",
+    "properties": {
+      "id": {"maxLength":160,"minLength":1,"type":"string"},
+      "name": {"maxLength":255,"minLength":1,"type":"string"},
+      "tag": {"maxLength":255,"minLength":1,"type":"string"},
+      "material": {"maxLength":255,"minLength":1,"type":"string"},
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "other": {"maxLength":2048,"minLength":1,"type":"string"},
+      "native": {"type":"boolean"}
+    },
+    "required": ["path","other"]
+  },
+  {
+    "op": "intersect",
+    "description": "Keep only the shared volume. Replaces both sibling solids with one result. Set native for a 2027 Solid Tools procedure with editable inputs.",
+    "action": "apply",
+    "properties": {
+      "id": {"maxLength":160,"minLength":1,"type":"string"},
+      "name": {"maxLength":255,"minLength":1,"type":"string"},
+      "tag": {"maxLength":255,"minLength":1,"type":"string"},
+      "material": {"maxLength":255,"minLength":1,"type":"string"},
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "other": {"maxLength":2048,"minLength":1,"type":"string"},
+      "native": {"type":"boolean"}
+    },
+    "required": ["path","other"]
+  },
+  {
+    "op": "subtract",
+    "description": "Cut other out of path. Replaces both sibling solids with one result. Set native for a 2027 Solid Tools procedure with editable inputs.",
+    "action": "apply",
+    "properties": {
+      "id": {"maxLength":160,"minLength":1,"type":"string"},
+      "name": {"maxLength":255,"minLength":1,"type":"string"},
+      "tag": {"maxLength":255,"minLength":1,"type":"string"},
+      "material": {"maxLength":255,"minLength":1,"type":"string"},
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "other": {"maxLength":2048,"minLength":1,"type":"string"},
+      "native": {"type":"boolean"}
+    },
+    "required": ["path","other"]
+  },
+  {
+    "op": "procedure",
+    "description": "Edit native 2027 parameters or transform control geometry through a relative 4x4 column-major matrix, without editing generated output. Control instance indices start at zero. Lengths are in mm.",
+    "action": "apply",
+    "properties": {
+      "path": {"maxLength":2048,"minLength":1,"type":"string"},
+      "control": {"type":"string","enum":["rail","profile","instance"]},
+      "index": {"type":"integer","minimum":0,"maximum":511},
+      "matrix": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":16,"maxItems":16},
+      "parameters": {"properties":{"operation":{"enum":["subtract","intersect","union"],"type":"string"},"reverse":{"type":"boolean"},"preserve_target_structure":{"type":"boolean"},"placement_mode":{"enum":["entire_curve","segments","corners"],"type":"string"},"distribution":{"enum":["count","distance","gap"],"type":"string"},"count":{"maximum":512,"minimum":2,"type":"integer"},"distance":{"maximum":100000000,"minimum":0.0254,"type":"number"},"gap":{"maximum":100000000,"minimum":0,"type":"number"},"exact_spacing":{"type":"boolean"},"orientation":{"enum":["none","stairlike","roadlike"],"type":"string"},"margin_mode":{"enum":["absolute","relative"],"type":"string"},"smooth_corners":{"type":"boolean"}},"additionalProperties":false,"type":"object"}
+    },
+    "required": ["path"]
+  },
+  {
+    "op": "erase",
+    "description": "Remove a single group or component instance by its persistent path.",
+    "action": "apply",
+    "properties": {
+      "path": {"maxLength":2048,"minLength":1,"type":"string"}
+    },
+    "required": ["path"]
+  }
+]

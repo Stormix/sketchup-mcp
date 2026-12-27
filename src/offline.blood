@@ -1,0 +1,165 @@
+namespace skp.offline
+
+priv const MAX_REQUEST: u64 = 8_388_608
+
+pub shareable extern service Sdk {
+    priv fn executable(mut bytes: [u8]) -> u64 = "skp_offline_executable"
+    priv fn error(mut bytes: [u8]) -> u64 = "skp_offline_error"
+    priv fn begin(action: i32, path: [u8]) -> i32 = "skp_offline_begin"
+    priv fn group(depth: u64, name: [u8], tag: [u8], material: [u8], matrix: [f64], parameters: [u8]) -> i32 = "skp_offline_group"
+    priv fn fill(depth: u64, xyz: [f64], loops: [u64]) -> i32 = "skp_offline_fill"
+    priv fn finish(mut stats: [u64], mut bounds: [f64]) -> i32 = "skp_offline_finish"
+    priv fn close() = "skp_offline_close"
+}
+
+priv struct Problem {
+    priv message: str
+}
+
+priv fn problem(message: str) -> Problem {
+    Problem { message: message.clone() }
+}
+
+priv fn error_json(message: str) -> str {
+    "{\"ok\":false,\"error\":${std.json.encode(message)}}"
+}
+
+priv fn sdk_error() -> Problem needs { Sdk } {
+    let bytes = Vec.filled<u8>(256, 0)
+    let size = Sdk.error(mut bytes)
+    problem(std.text.from_utf8_slice(bytes[0..size]) ?? "SketchUp SDK error")
+}
+
+priv fn child_run(request: str) -> str needs { Sdk, std.sys.Process } fails { std.sys.IoError } {
+    if request.len() > MAX_REQUEST { return error_json("Offline request exceeds 8 MiB") }
+    let bytes = Vec.filled<u8>(98_304, 0)
+    let size = Sdk.executable(mut bytes)
+    let exe = std.text.from_utf8_slice(bytes[0..size]) ?? ""
+    if exe.is_empty() { return error_json("Cannot resolve server executable") }
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--offline-worker")
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let sent: bool = try {
+        child.write_all(request)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !sent {
+        std.sys.IoChild.abort(move child)
+        return error_json("Could not send request to offline worker")
+    }
+    let result = std.sys.IoChild.close(move child)?
+    if result.status != std.sys.Exit.Code(0) {
+        return error_json("Offline worker exited abnormally (${result.status})")
+    }
+    let valid: bool = try {
+        let reply = std.json.Value.parse(result.stdout)?
+        reply.get_view("ok") is .Some(ok) && ok.is_bool()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !valid { return error_json("Offline worker returned invalid JSON") }
+    result.stdout.trim()
+}
+
+/// Invoke the same executable in a fresh process. Windows may resolve argv[0]
+/// via PATH, so the module path comes from GetModuleFileNameW instead.
+pub fn run(request: str) -> str needs { std.sys.Process, Sdk } {
+    child_run(request) catch {
+        std.sys.IoError { kind, .. } => error_json("Offline worker failed: ${kind.message()}"),
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Counts {
+    priv faces: u64
+    priv edges: u64
+    priv groups: u64
+    priv instances: u64
+}
+
+@derive(std.Json)
+priv struct Summary {
+    priv ok: bool
+    priv sdk_api: str
+    priv path: str
+    priv model_version: str
+    priv load_status: str
+    priv warning: str
+    priv reopened: bool
+    priv root: Counts
+    priv root_and_definitions: Counts
+    priv materials: u64
+    priv tags: u64
+    priv scenes: u64
+    priv component_definitions: u64
+    priv group_definitions: u64
+    priv bounds_mm: Vec<f64>
+}
+
+priv fn counts(values: Vec<u64>, base: u64) -> Counts {
+    Counts {
+        faces: values[base], edges: values[base + 1],
+        groups: values[base + 2], instances: values[base + 3],
+    }
+}
+
+priv fn process(request: str) -> str needs { Sdk } fails { Problem, std.json.Bad } {
+    let source = std.json.Cursor.new(request)
+    let .Some(doc) = source.next_doc()? else { fail problem("Expected offline request") }
+    if !source.at_end() { fail problem("Only one offline request is allowed") }
+    let op = doc.field("op")?.as_str()?
+    let mode: i32 = match op {
+        "sdk_status" => 0,
+        "inspect" => 1,
+        "generate" => 2,
+        _ => fail problem("Expected sdk_status, inspect or generate"),
+    }
+    let path = doc.str_or("path", "")?
+    if mode != 0 && !std.text.ascii_lower_str(path).ends_with(".skp") {
+        fail problem("Expected an absolute local .skp path")
+    }
+    defer Sdk.close()
+    if Sdk.begin(mode, path) != 0 { fail sdk_error() }
+    if mode == 2 {
+        let total: u64 = 0
+        emit_groups(doc.field("operations")?, 0, mut total)?
+    }
+    let data = Vec.filled<u64>(20, 0)
+    let bounds = Vec.filled<f64>(6, 0.0)
+    if Sdk.finish(mut data, mut bounds) != 0 { fail sdk_error() }
+    let api = "${data[0]}.${data[1]}"
+    if mode == 0 { return "{\"ok\":true,\"sdk_api\":\"$api\"}" }
+    if data[19] == 0 { bounds.clear() }
+    let newer = data[5] == 1
+    std.json.encode(Summary {
+        ok: true, sdk_api: api, path,
+        model_version: "${data[2]}.${data[3]}.${data[4]}",
+        load_status: if newer { "success_more_recent" } else { "success" },
+        warning: if newer { "Newer SKP version. Some data may be unavailable. Opened read-only." } else { "" },
+        reopened: mode == 2,
+        root: counts(data, 15), root_and_definitions: counts(data, 6),
+        tags: data[10], materials: data[11], scenes: data[12],
+        component_definitions: data[13], group_definitions: data[14], bounds_mm: bounds,
+    })
+}
+
+pub fn worker() -> u8 needs { std.sys.Stdio, Sdk } {
+    let reply = try {
+        let request = std.sys.Stdio.read_all_bytes(MAX_REQUEST)?.to_str()?
+        process(request)?
+    } catch {
+        std.sys.IoError { .. } => error_json("Cannot read offline request or request exceeds 8 MiB"),
+        std.Malformed { .. } => error_json("Invalid UTF-8 request"),
+        std.json.Bad { .. } => error_json("Invalid offline request or geometry fields"),
+        Problem { message } => error_json(message),
+    }
+    try {
+        std.sys.Stdio.write_out("$reply\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}

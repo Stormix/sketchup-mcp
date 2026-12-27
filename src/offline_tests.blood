@@ -1,0 +1,31 @@
+namespace skp.offline
+
+test "offline box compiles to an oriented six-face group in inches" {
+    let source = std.json.Cursor.new(r#"{"op":"box","origin":[25.4,0,0],"size":[50.8,25.4,254]}"#)
+    let mesh = geometry(source, "box") ?? Geometry {}
+    assert mesh.xyz.len() == 24
+    assert mesh.loops.len() == 30
+    assert mesh.xyz[0] == 1.0 && mesh.xyz[14] == 10.0
+    assert mesh.loops[1] == 3 && mesh.loops[6] == 4
+}
+
+test "offline assembly translation uses inches without scaling rotation" {
+    let source = std.json.Cursor.new(r#"{"matrix":[0,1,0,0,-1,0,0,0,0,0,1,0,25.4,50.8,254,1]}"#)
+    let matrix = matrix_in_inches(source) ?? []
+    assert matrix.len() == 16 && matrix[4] == -1.0
+    assert matrix[12] == 1.0 && matrix[13] == 2.0 && matrix[14] == 10.0
+}
+
+test "offline mesh rejects invalid indices and live-only commands" {
+    let source = std.json.Cursor.new(r#"{"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,3]]}"#)
+    let invalid = geometry(source, "mesh") ?? Geometry {}
+    assert invalid.loops.is_empty()
+    let unsupported = geometry(source, "subtract") ?? Geometry {}
+    assert unsupported.xyz.is_empty()
+}
+
+test "offline closed curve emits a final closing edge" {
+    let source = std.json.Cursor.new(r#"{"points":[[0,0,0],[1,0,0],[0,1,0]],"closed":true}"#)
+    let mesh = geometry(source, "curve") ?? Geometry {}
+    assert mesh.loops == [2,0,1,2,1,2,2,2,0]
+}

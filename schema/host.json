@@ -1,0 +1,19 @@
+[
+  {
+    "op": "select",
+    "description": "Set this agent's working selection without changing the designer's selection. Use mode human to copy the current human selection.",
+    "action": "query",
+    "properties": {
+      "mode": {"type": "string", "enum": ["replace", "add", "remove", "human"]},
+      "paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 2048}
+    },
+    "required": []
+  },
+  {
+    "op": "ruby",
+    "description": "Execute a short Ruby snippet with full user privileges. Requires explicit local opt-in and confirmation in SketchUp for each snippet. Run alone.",
+    "action": "apply",
+    "properties": {"code": {"type": "string", "minLength": 1, "maxLength": 1024}},
+    "required": ["code"]
+  }
+]

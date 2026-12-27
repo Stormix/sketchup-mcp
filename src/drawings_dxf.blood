@@ -1,0 +1,355 @@
+namespace skp.drawings
+
+priv const MAX_BYTES: u64 = 8_388_608
+
+priv struct Field {
+    priv code: u64
+    priv value: str
+    priv line: u64
+}
+
+priv struct Record {
+    priv kind: str
+    priv fields: Vec<Field> = []
+}
+
+@derive(Copy)
+priv struct Block {
+    priv start: u64
+    priv end: u64
+    priv base: Point
+}
+
+priv struct Drawing {
+    priv records: Vec<Record>
+    priv blocks: Map<str, Block> = Map.new()
+    priv units: u64 = 0
+    priv first: u64 = 0
+    priv end: u64 = 0
+}
+
+priv fn source(req: Request) -> str needs { std.sys.Fs } fails { Invalid } {
+    if req.file.is_empty() == req.text.is_empty() {
+        fail Invalid { why: "Provide exactly one DXF source, either file or text" }
+    }
+    if !req.text.is_empty() { return req.text.clone() }
+    let file = req.file.replace("\\", "/")
+    if !std.text.ascii_lower_str(file).ends_with(".dxf") || file.len() < 7 ||
+       !std.text.is_ascii_alpha(file.byte(0)) || file.byte(1) != ':' || file.byte(2) != '/' ||
+       file[2..file.len()].contains(":") || file.contains("\0") {
+        fail Invalid { why: "Expected an absolute local drive path to a .dxf file. Use import for DWG." }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(file, MAX_BYTES) catch {
+        _ => fail Invalid { why: "Could not read the local DXF. Verify the file path and 8 MiB limit." }
+    }
+    bytes.to_str() catch { _ => fail Invalid { why: "Expected UTF-8 ASCII DXF. Use native import for other encodings." } }
+}
+
+priv fn parse_records(text: str) -> Vec<Record> fails { Invalid } {
+    if text.len() > MAX_BYTES || std.bytes.count_byte(text, '\n') > 600_000 {
+        fail Invalid { why: "DXF exceeds 8 MiB or 600000 lines. Split the drawing or use native import." }
+    }
+    if text.starts_with("AutoCAD Binary DXF") || text.contains("\0") {
+        fail Invalid { why: "Binary DXF needs native import. Export ASCII DXF to inspect entities." }
+    }
+    let lines = text.lines()
+    let records: Vec<Record> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i].trim()
+        if raw.is_empty() {
+            i += 1
+            continue
+        }
+        let digits = if i == 0 { raw.replace("\u{feff}", "").trim() } else { raw.clone() }
+        let code = std.num.parse_u64(digits) catch { _ => fail Invalid { why: "Invalid DXF group code at line ${i + 1}" } }
+        if i + 1 >= lines.len() { fail Invalid { why: "Missing DXF group value on line ${i + 2}" } }
+        let value = lines[i + 1].trim()
+        if value.len() > 4096 { fail Invalid { why: "DXF group value exceeds 4096 bytes on line ${i + 2}" } }
+        if code == 0 {
+            if value.len() > 64 { fail Invalid { why: "Invalid DXF entity name" } }
+            records.push(Record { kind: std.text.ascii_upper_str(value) })
+            if value == "EOF" { break }
+        } else if code != 999 {
+            if records.is_empty() { fail Invalid { why: "Expected a DXF record starting with group 0" } }
+            let last = records.len() - 1
+            records[last].fields.push(Field { code, value, line: i + 2 })
+        }
+        i += 2
+    }
+    records
+}
+
+priv fn field(record: Record, code: u64, fallback: str) -> str {
+    for f in record.fields {
+        if f.code == code { return f.value.clone() }
+    }
+    fallback.clone()
+}
+
+priv fn parse_num(f: Field) -> f64 fails { Invalid } {
+    let v = std.num.parse_f64(f.value) catch { _ => fail Invalid { why: "Expected a DXF number on line ${f.line}" } }
+    if !v.is_finite() { fail Invalid { why: "Non-finite number on line ${f.line}" } }
+    v
+}
+
+priv fn num(record: Record, code: u64, fallback: f64) -> f64 fails { Invalid } {
+    for f in record.fields {
+        if f.code == code { return parse_num(f)? }
+    }
+    if !fallback.is_finite() { fail Invalid { why: "Missing group $code for ${record.kind}" } }
+    fallback
+}
+
+priv fn integer(record: Record, code: u64, fallback: u64) -> u64 fails { Invalid } {
+    for f in record.fields {
+        if f.code == code {
+            return std.num.parse_u64(f.value) catch { _ => fail Invalid { why: "Invalid integer on line ${f.line}" } }
+        }
+    }
+    fallback
+}
+
+priv fn coord(record: Record, code: u64) -> Point fails { Invalid } {
+    Point {
+        x: num(record, code, std.f64.NAN)?,
+        y: num(record, code + 10, std.f64.NAN)?,
+        z: num(record, code + 20, 0.0)?
+    }
+}
+
+priv fn unit_mm(code: u64) -> f64 {
+    match code {
+        1 => 25.4, 2 => 304.8, 3 => 1_609_344.0,
+        4 => 1.0, 5 => 10.0, 6 => 1000.0, 7 => 1_000_000.0,
+        8 => 0.0000254, 9 => 0.0254, 10 => 914.4,
+        11 => 1.0e-7, 12 => 1.0e-6, 13 => 0.001,
+        14 => 100.0, 15 => 10_000.0, 16 => 100_000.0,
+        17 => 1.0e12, 18 => 1.495978707e14, 19 => 9.46073047258e18, 20 => 3.08567758149e19,
+        21 => 1_200_000.0 / 3937.0, 22 => 100_000.0 / 3937.0,
+        23 => 3_600_000.0 / 3937.0, 24 => 6_336_000_000.0 / 3937.0,
+        _ => 0.0,
+    }
+}
+
+priv fn remember_layer(mut preview: Preview, layer: str) fails { Invalid } {
+    if layer.is_empty() || layer.len() > 255 { fail Invalid { why: "DXF layer name must contain 1 to 255 bytes" } }
+    if !preview.layers.contains(layer) {
+        if preview.layers.len() >= 2048 { fail Invalid { why: "Too many DXF layers" } }
+        preview.layers.push(layer.clone())
+    }
+}
+
+priv fn index_drawing(mut preview: Preview, move records: Vec<Record>) -> Drawing fails { Invalid } {
+    let drawing = Drawing { records }
+    let section = ""
+    let block_name = ""
+    let start: u64 = 0
+    for i in 0..drawing.records.len() {
+        let record = drawing.records[i]
+        if record.kind == "SECTION" {
+            section = field(record, 2, "")
+            if section == "ENTITIES" { drawing.first = i + 1 }
+            if section == "HEADER" {
+                for j in 0..record.fields.len() {
+                    if record.fields[j].code == 9 && record.fields[j].value == r"$INSUNITS" {
+                        if j + 1 >= record.fields.len() || record.fields[j + 1].code != 70 {
+                            fail Invalid { why: "Missing DXF insertion units" }
+                        }
+                        drawing.units = std.num.parse_u64(record.fields[j + 1].value) catch {
+                            _ => fail Invalid { why: "Invalid DXF insertion units" }
+                        }
+                    }
+                }
+            }
+        } else if record.kind == "ENDSEC" || record.kind == "EOF" {
+            if section == "ENTITIES" { drawing.end = i }
+            section = ""
+        } else if section == "TABLES" && record.kind == "LAYER" {
+            remember_layer(mut preview, field(record, 2, ""))?
+        } else if section == "BLOCKS" && record.kind == "BLOCK" {
+            if !block_name.is_empty() { fail Invalid { why: "Nested DXF block definitions" } }
+            block_name = field(record, 2, "")
+            if block_name.is_empty() || block_name.len() > 255 { fail Invalid { why: "Invalid block name" } }
+            start = i
+        } else if section == "BLOCKS" && record.kind == "ENDBLK" {
+            if block_name.is_empty() { fail Invalid { why: "Unmatched ENDBLK" } }
+            if preview.blocks.len() >= 2048 { fail Invalid { why: "Too many DXF block definitions" } }
+            let key = std.text.ascii_upper_str(block_name)
+            if drawing.blocks.contains(key) { fail Invalid { why: "Duplicate block $block_name" } }
+            let base = coord(drawing.records[start], 10)?
+            drawing.blocks.insert(key, Block { start: start + 1, end: i, base })
+            preview.blocks.push(block_name.clone())
+            block_name = ""
+        }
+    }
+    if drawing.first == 0 || drawing.end < drawing.first { fail Invalid { why: "Missing or incomplete DXF ENTITIES section" } }
+    drawing
+}
+
+@derive(Copy)
+priv struct Transform {
+    priv xx: f64
+    priv xy: f64 = 0.0
+    priv yx: f64 = 0.0
+    priv yy: f64
+    priv zz: f64
+    priv origin: Point
+}
+
+priv fn transform(t: Transform, p: Point) -> Point {
+    Point {
+        x: t.origin.x + t.xx * p.x + t.xy * p.y,
+        y: t.origin.y + t.yx * p.x + t.yy * p.y,
+        z: t.origin.z + t.zz * p.z
+    }
+}
+
+priv fn block_transform(parent: Transform, rec: Record, base: Point, dx: f64, dy: f64) -> Transform fails { Invalid } {
+    let at = coord(rec, 10)?
+    let radians = num(rec, 50, 0.0)? * (std.f64.PI / 180.0)
+    let c = radians.cos()
+    let s = radians.sin()
+    let sx = num(rec, 41, 1.0)?
+    let sy = num(rec, 42, 1.0)?
+    let sz = num(rec, 43, 1.0)?
+    if sx == 0.0 || sy == 0.0 || sz == 0.0 { fail Invalid { why: "Zero block scale" } }
+    let x = dx - sx * base.x
+    let y = dy - sy * base.y
+    let local_origin = Point { x: at.x + c * x - s * y, y: at.y + s * x + c * y, z: at.z - sz * base.z }
+    Transform {
+        xx: (parent.xx * c + parent.xy * s) * sx,
+        xy: (parent.xy * c - parent.xx * s) * sy,
+        yx: (parent.yx * c + parent.yy * s) * sx,
+        yy: (parent.yy * c - parent.yx * s) * sy,
+        zz: parent.zz * sz,
+        origin: transform(parent, local_origin)
+    }
+}
+
+priv fn layer_matches(names: Vec<str>, layer: str) -> bool {
+    for name in names {
+        if std.text.eq_ignore_ascii_case(name, layer) { return true }
+    }
+    false
+}
+
+priv fn inspect_dimension(mut preview: Preview, record: Record, t: Transform, layer: str) fails { Invalid } {
+    let style = integer(record, 70, 0)? & 7
+    if style > 1 {
+        warn(mut preview, "Only aligned and linear dimensions are checked on $layer.")
+        return
+    }
+    if preview.dimensions.len() >= 512 {
+        warn(mut preview, "Showing the first 512 linear and aligned dimensions.")
+        return
+    }
+    let a = coord(record, 13)?
+    let b = coord(record, 14)?
+    let angle = if style == 0 {
+        num(record, 50, 0.0)? * (std.f64.PI / 180.0)
+    } else {
+        std.f64.atan2(b.y - a.y, b.x - a.x)
+    }
+    let (s, c) = std.f64.sin_cos(angle)
+    let size = ((b.x - a.x) * c + (b.y - a.y) * s).abs()
+    let factor = std.f64.hypot(t.xx * c + t.xy * s, t.yx * c + t.yy * s)
+    let measured = size * factor
+    let recorded = num(record, 42, size)? * factor
+    if !measured.is_finite() || !recorded.is_finite() { fail Invalid { why: "Invalid DXF dimension" } }
+    if (measured - recorded).abs() > 0.1 {
+        warn(mut preview, "Dimension on $layer records $recorded mm but measures $measured mm.")
+    }
+    let label = field(record, 1, "")
+    if label == "<>" { label = "" }
+    if !label.is_empty() { warn(mut preview, "Verify overridden dimension labels on $layer.") }
+    if label.len() > 255 { fail Invalid { why: "Dimension label exceeds 255 bytes" } }
+    preview.dimensions.push(Dimension { layer: layer.clone(), measured_mm: measured, recorded_mm: recorded, override_text: label })
+}
+
+priv fn expand(mut preview: Preview, req: Request, drawing: Drawing, start: u64, end: u64, t: Transform, parent_layer: str, depth: u64) fails { Invalid } {
+    if depth > 16 { fail Invalid { why: "Recursive or deeply nested DXF blocks" } }
+    let i = start
+    while i < end {
+        let record = drawing.records[i]
+        i += 1
+        preview.visited += 1
+        preview.groups += record.fields.len()
+        if preview.groups > 2_000_000 { fail Invalid { why: "DXF expansion exceeds 2000000 groups" } }
+        if preview.visited > 100_000 { fail Invalid { why: "DXF block expansion exceeds 100000 records" } }
+        if integer(record, 67, 0)? == 1 { continue }
+        let layer_name = field(record, 8, "0")
+        let layer = if layer_name == "0" { parent_layer } else { layer_name }
+        remember_layer(mut preview, layer)?
+        if record.kind != "INSERT" && !req.layers.is_empty() && !layer_matches(req.layers, layer) { continue }
+        if num(record, 210, 0.0)? != 0.0 || num(record, 220, 0.0)? != 0.0 || num(record, 230, 1.0)? != 1.0 {
+            warn(mut preview, "Skipped ${record.kind} with nonstandard extrusion on $layer. Use native import.")
+            continue
+        }
+        if record.kind == "INSERT" {
+            let name = field(record, 2, "")
+            let .Some(block) = drawing.blocks.lookup(std.text.ascii_upper_str(name)) else {
+                fail Invalid { why: "Missing block $name. Resolve external references first." }
+            }
+            let cols = integer(record, 70, 1)?
+            let rows = integer(record, 71, 1)?
+            if cols == 0 || rows == 0 || cols > 4096 || rows > 4096 || cols * rows > 4096 {
+                fail Invalid { why: "Invalid DXF insertion array" }
+            }
+            let dx = num(record, 44, 0.0)?
+            let dy = num(record, 45, 0.0)?
+            for row in 0..rows {
+                for col in 0..cols {
+                    preview.inserts += 1
+                    if preview.inserts > 4096 { fail Invalid { why: "DXF exceeds 4096 block instances" } }
+                    let child = block_transform(t, record, block.base, dx * col.to_f64(), dy * row.to_f64())?
+                    expand(mut preview, req, drawing, block.start, block.end, child, layer, depth + 1)?
+                }
+            }
+        } else {
+            let as_wall = layer_matches(req.wall_layers, layer)
+            let path = Path {
+                points: [],
+                tag: if layer == "0" { "" } else { layer.clone() },
+                kind: if as_wall { "wall" } else { "curve" }
+            }
+            if record.kind == "LINE" {
+                let pts: Vec<Point> = [transform(t, coord(record, 10)?), transform(t, coord(record, 11)?)]
+                trace_path(mut preview, req, path, pts)?
+            } else if record.kind == "ARC" || record.kind == "CIRCLE" {
+                let center = coord(record, 10)?
+                let radius = num(record, 40, std.f64.NAN)?
+                let circle = record.kind == "CIRCLE"
+                let from = if circle { 0.0 } else { num(record, 50, std.f64.NAN)? }
+                let to = if circle { 360.0 } else { num(record, 51, std.f64.NAN)? }
+                let sweep = if circle { 360.0 } else { (to - from).rem_euclid(360.0) }
+                arc(mut preview, t, path, center, radius, from, sweep, circle)?
+            } else if record.kind == "DIMENSION" {
+                inspect_dimension(mut preview, record, t, layer)?
+            } else if record.kind == "LWPOLYLINE" || record.kind == "POLYLINE" {
+                polyline(mut preview, req, drawing, record, mut i, end, t, path)?
+            } else if record.kind != "SEQEND" && record.kind != "ATTRIB" && record.kind != "ATTDEF" {
+                warn(mut preview, "Skipped unsupported DXF entity ${record.kind} on $layer.")
+            }
+        }
+    }
+}
+
+priv fn read_dxf(mut preview: Preview, req: Request, origin: Point) needs { std.sys.Fs } fails { Invalid } {
+    let records = parse_records(source(req)?)?
+    let drawing = index_drawing(mut preview, move records)?
+    let inferred = unit_mm(drawing.units)
+    let scale = req.scale_mm ?? inferred
+    if scale == 0.0 && req.scale_mm.is_none() {
+        scale = 1.0
+        warn(mut preview, "Unknown DXF units. Assumed mm. Check scale_mm before applying.")
+    } else if scale <= 0.0 {
+        fail Invalid { why: "scale_mm must be positive" }
+    } else if inferred > 0.0 && scale != inferred {
+        warn(mut preview, "Overrode DXF scale of $inferred mm per unit with $scale.")
+    }
+    preview.scale = scale
+    let t = Transform { xx: scale, yy: scale, zz: scale, origin }
+    expand(mut preview, req, drawing, drawing.first, drawing.end, t, "0", 0)?
+    if preview.ops.is_empty() { warn(mut preview, "No supported geometry on the requested layers.") }
+}

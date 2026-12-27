@@ -1,0 +1,84 @@
+namespace skp.analysis
+
+priv fn wall_rows() -> str {
+    r#"[{"path":"1","type":"group","room":"Kitchen"},{"path":"1.52","type":"component","kind":"wall","room":"Kitchen","tag":"Partitions","material":"Brick","material_areas_m2":{"Paint":7.62,"Brick":9.38},"direct_faces":10,"length_m":25.5,"area_m2":17,"net_front_area_m2":7.62,"volume_m3":1.143,"solid":true,"opening_count":1,"bounds_mm":[0,0,0,3600,150,2700],"dimensions_mm":[3600,150,2700],"transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"parameters":{"kind":"wall","front_m2":7.62,"volume_m3":1.143,"openings":[{"kind":"door","x":1300,"width":1000,"height":2100,"sill":0}]}},{"path":"9","type":"group","kind":"door","direct_faces":6,"solid":true,"volume_m3":0.084,"bounds_mm":[1300,20,0,2300,60,2100],"room":"Kitchen","tag":"Doors","material":"Oak"}]"#
+}
+
+test "takeoff reports measured surfaces, coatings and component volumes without counting the parent twice" {
+    let response = analyze(r#"{"op":"report","csv":true}"#, wall_rows())
+    let out = std.json.decode<Report>(response)?
+    assert out.total.count == 2 && out.total.faces == 16
+    assert out.by_material.get("Brick")?.volume_m3 == 1.143
+    assert out.by_tag.get("Partitions")?.net_front_area_m2 == 7.62
+    assert out.by_room.get("Kitchen")?.length_m == 25.5
+    assert out.surface_m2_by_material.get("Paint")? == 7.62
+    assert out.csv is .Some(text) && text.contains("surface,\"Paint\"")
+}
+
+test "takeoff counts separate instances and quotes spreadsheet formula prefixes" {
+    let rows = r#"[{"path":"1.3","type":"component","direct_faces":6,"area_m2":2,"tag":"=A1"},{"path":"2.3","type":"component","direct_faces":6,"area_m2":2,"tag":"=A1"},{"path":"4","type":"face","area_m2":3},{"path":"5","type":"edge","length_m":1}]"#
+    let out = std.json.decode<Report>(analyze(r#"{"op":"report","csv":true}"#, rows))?
+    assert out.by_tag.get("=A1")?.count == 2 && out.total.area_m2 == 7.0
+    assert out.total.length_m == 1.0 && out.total.faces == 13
+    assert out.csv is .Some(text) && text.contains("tag,\"'=A1\"")
+}
+
+test "managed wall has the specified net area, volume and empty opening around the door" {
+    let req = r#"{"op":"check","intent":[{"path":"1.52","dimensions_mm":[3600,150,2700],"net_front_area_m2":7.62,"volume_m3":1.143,"opening_count":1}]}"#
+    let out = std.json.decode<Checks>(analyze(req, wall_rows()))?
+    assert out.inspected == 3 && !out.truncated && out.findings.is_empty()
+    assert out.collision_pairs_checked == 1
+}
+
+test "broken solids report the changed path and measured evidence for each repair" {
+    let req = r#"{"op":"check","intent":[{"path":"8.4","volume_m3":0.5,"dimensions_mm":[400,400,400]},{"path":"9"}]}"#
+    let rows = r#"[{"path":"8.4","type":"group","kind":"wall","solid":false,"boundary_edges":2,"duplicate_faces":1,"opening_count":0,"parameters":{"openings":[{"x":50,"width":20,"height":100}]},"dimensions_mm":[40,40,40],"transform":[0.1,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0,1]}]"#
+    let out = std.json.decode<Checks>(analyze(req, rows))?
+    let codes: Vec<str> = []
+    for issue in out.findings {
+        assert issue.path == "8.4" || issue.code == "missing_object"
+        codes.push(issue.code.clone())
+    }
+    assert codes.contains("missing_opening") && codes.contains("missing_object")
+    assert codes.contains("broken_solid") && codes.contains("duplicate_faces")
+    assert codes.contains("volume_m3") && codes.contains("dimensions_mm") && codes.contains("unexpected_scale")
+}
+
+test "box collision separates a contained instance by its nearest face and ignores boundary contact" {
+    let rows = r#"[{"path":"1","type":"group","direct_faces":6,"solid":true,"bounds_mm":[0,0,0,1000,1000,1000],"volume_m3":1},{"path":"2","type":"group","direct_faces":6,"solid":true,"bounds_mm":[100,400,400,200,600,600],"volume_m3":0.004},{"path":"3","type":"group","direct_faces":6,"solid":true,"bounds_mm":[1000,0,0,2000,1000,1000],"volume_m3":1}]"#
+    let out = std.json.decode<Checks>(analyze(r#"{"op":"check"}"#, rows))?
+    assert out.findings.len() == 1
+    let hit = out.findings[0]
+    assert hit.code == "collision" && hit.path == "2" && hit.other_path == "1"
+    assert hit.translate_mm[0] == -200.0 && hit.translate_mm[1] == 0.0 && hit.translate_mm[2] == 0.0
+}
+
+test "check refuses malformed coordinates and repeated paths, flags incomplete findings" {
+    assert analyze(r#"{"op":"check"}"#, r#"[{"path":"2","type":"group","bounds_mm":[1]}]"#).contains("error")
+    assert analyze(r#"{"op":"report"}"#, r#"[{"path":"2","type":"group"},{"path":"2","type":"group"}]"#).contains("error")
+    let req = r#"{"op":"check","max_findings":1,"intent":[{"path":"4"},{"path":"5"}]}"#
+    let out = std.json.decode<Checks>(analyze(req, "[]"))?
+    assert out.truncated && out.findings.len() == 1
+}
+
+test "nested raw geometry is counted only without its owning container" {
+    let rows = r#"[{"path":"1","type":"group","direct_faces":1,"area_m2":2,"length_m":6},{"path":"1.2","type":"face","area_m2":2},{"path":"1.3","type":"edge","length_m":1},{"path":"4.2","type":"face","area_m2":3}]"#
+    let out = std.json.decode<Report>(analyze(r#"{"op":"report"}"#, rows))?
+    assert out.total.count == 2 && out.total.area_m2 == 5.0 && out.total.length_m == 6.0
+}
+
+test "managed wall without planned holes reports an unplanned cut" {
+    let rows = r#"[{"path":"1","type":"group","kind":"wall","solid":true,"opening_count":1,"net_front_area_m2":2,"parameters":{"kind":"wall","front_m2":2}}]"#
+    let out = std.json.decode<Checks>(analyze(r#"{"op":"check"}"#, rows))?
+    assert out.findings.len() == 1 && out.findings[0].code == "extra_opening"
+}
+
+test "rotated boxes use separating axes and the shortest world-space correction" {
+    let rows = r#"[{"path":"1","type":"group","direct_faces":6,"solid":true,"bounds_mm":[-430,-340,-50,430,340,50],"local_bounds_mm":[-500,-50,-50,500,50,50],"transform":[0.8,0.6,0,0,-0.6,0.8,0,0,0,0,1,0,0,0,0,1],"volume_m3":0.01},{"path":"2","type":"group","direct_faces":6,"solid":true,"bounds_mm":[-382,-404,-50,478,276,50],"local_bounds_mm":[-500,-50,-50,500,50,50],"transform":[0.8,0.6,0,0,-0.6,0.8,0,0,0,0,1,0,48,-64,0,1],"volume_m3":0.01},{"path":"3","type":"group","direct_faces":6,"solid":true,"bounds_mm":[-310,-500,-50,550,180,50],"local_bounds_mm":[-500,-50,-50,500,50,50],"transform":[0.8,0.6,0,0,-0.6,0.8,0,0,0,0,1,0,120,-160,0,1],"volume_m3":0.01}]"#
+    let out = std.json.decode<Checks>(analyze(r#"{"op":"check"}"#, rows))?
+    assert out.findings.len() == 1 && out.collision_pairs_checked == 3
+    let hit = out.findings[0]
+    assert hit.code == "collision" && hit.path == "2" && hit.other_path == "1"
+    assert (hit.translate_mm[0] - 12.0).abs() < 0.00001
+    assert (hit.translate_mm[1] + 16.0).abs() < 0.00001
+}

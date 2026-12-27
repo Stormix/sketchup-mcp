@@ -1,0 +1,59 @@
+namespace skp.schema
+
+test "operation catalog provides a closed schema and searchable summaries" {
+    assert domain("box") == "geometry"
+    assert domain("bogus").is_empty()
+    let summaries = search("")
+    let operations = std.json.Cursor.new(summaries).field("operations")?
+    let count: u64 = 0
+    while operations.next_elem()? is .Some(entry) {
+        let op = entry.field("op")?.as_str()?
+        assert !domain(op).is_empty()
+        assert entry.get_field("schema")?.is_none()
+        let details = search(op)
+        let detail = std.json.Cursor.new(details).field("operations")?.index(0)?
+        assert detail.field("op")?.as_str()? == op
+        let schema = detail.field("schema")?
+        assert !schema.field("additionalProperties")?.as_bool()?
+        assert schema.field("properties")?.field("op")?.field("enum")?.index(0)?.as_str()? == op
+        count += 1
+    }
+    assert count == names().len() && count >= 60
+    assert search("  WaLL  ").contains("openings")
+    assert search("stair").contains("stairs")
+    assert search("unknown_operation_example") == r#"{"operations":[]}"#
+}
+
+test "validate operation scope, bounds, nested required fields and enum" {
+    assert validate(r#"{"op":"box","size":[2,1.1,3]}"#, "apply").is_empty()
+    assert !validate(r#"{"op":"box","size":[2,1,3]}"#, "query").is_empty()
+    assert !validate(r#"{"op":"box","size":[2,1]}"#, "apply").is_empty()
+    assert validate(r#"{"op":"box","size":[2,0,3]}"#, "apply").contains("size[1]")
+    assert validate(r#"{"op":"wall","length":10,"height":20,"thickness":5,"openings":[{"width":3}]}"#, "apply").contains("openings[0].height")
+    assert validate(r#"{"op":"query","fields":["volume_m3","scale"]}"#, "query").is_empty()
+    assert !validate(r#"{"op":"query","fields":["no_field"]}"#, "query").is_empty()
+    assert !validate(r#"{"op":"query","limit":2.1}"#, "query").is_empty()
+    assert !validate(r#"{"op":"query","typo":1}"#, "query").is_empty()
+    assert !validate(r#"{"op":"query","op":"ruby"}"#, "query").is_empty()
+}
+
+test "nested storey schemas allow inherited height but refuse hidden fields" {
+    let good = r#"{"op":"storey","height":2700,"id":"A","elements":[{"op":"wall","length":3600,"thickness":150}]}"#
+    assert validate(good, "apply").is_empty()
+    assert !validate(good.replace("length", "typo"), "apply").is_empty()
+    assert !validate(good.replace("wall", "ruby"), "apply").is_empty()
+}
+
+test "generic validation rejects malformed input, escaped duplicates and excessive nesting" {
+    let obj = r#"{"type":"object"}"#
+    assert check(r#"{"x":[{"foo":1,"\u0066oo":true}]}"#, obj).contains("duplicated")
+    assert !check(r#"{"x":"\ud800"}"#, obj).is_empty()
+    assert !check("{}{}", obj).is_empty()
+    assert !check(r#"{"x":1e400}"#, obj).is_empty()
+    let text = r#"{"type":"string","minLength":1,"maxLength":1}"#
+    assert check(r#""🪑""#, text).is_empty()
+    assert !check(r#""🪑a""#, text).is_empty()
+    let deep = "0"
+    for _i in 0..34 { deep = "[$deep]" }
+    assert !check(deep, "{}").is_empty()
+}
