@@ -1,0 +1,22 @@
+namespace skp
+
+test "drawing plans include a scoped layout review and validate layout-only operations" {
+    provide { std.sys.MemFs } {
+        let ops = r#"[{"op":"wall","length":1200,"height":2700,"thickness":150},{"op":"wall","origin":[1207,0,0],"length":1000,"height":2700,"thickness":150}]"#
+        let result = parse(preview_drawing("{\"op\":\"dimensioned_plan\",\"ops\":$ops}"))
+        assert field(field(result, "layout"), "findings").len() == 1
+        let request = "{\"op\":\"layout_check\",\"ops\":$ops,\"tolerance_mm\":4}"
+        assert skp.schema.validate(request, "plan").is_empty()
+        let narrow = parse(preview_drawing(request))
+        assert field(narrow, "findings").len() == 0 && field(narrow, "walls").as_u64() == .Some(2)
+        assert preview_drawing(r#"{"op":"layout_check","ops":[{"op":"wall","typo":1}]}"#).contains("invalid")
+    }
+}
+
+test "MCP delivers an overlay and text with the plan, and exposes guarded test actions" {
+    let raw = r#"{"ops":[],"overlay_png":"eA==","layout":{}}"#
+    let result = tool_result(raw)
+    assert result.content.len() == 2 && !result.is_error()
+    assert skp.schema.check(r#"{"action":"rollback_test","session":"abc","revision":2,"id":"cleanup","test_run":"Shell"}"#, tool_schema("sketchup_session")).is_empty()
+    assert !skp.schema.check(r#"{"action":"rollback_test","test_run":""}"#, tool_schema("sketchup_session")).is_empty()
+}

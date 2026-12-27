@@ -139,6 +139,15 @@ class GeometryTest < Minitest::Test
     assert_equal ['west', 'Library', 3300], G.parameters_for(copy).values_at('id', 'room', 'height')
   end
 
+  def test_shared_fitting_requires_an_isolated_edit
+    panel = { 'kind' => 'window', 'wall_id' => 'north', 'opening_id' => 'W1' }
+    G.mark_managed(@item, 'parameters' => panel)
+    G.verify_managed!(@item, 'parameters' => panel.dup)
+    Sketchup::ComponentInstance.new(@definition)
+    error = assert_raises(RuntimeError) { G.verify_managed!(@item, 'parameters' => panel.dup) }
+    assert_match(/scope one/, error.message)
+  end
+
   def test_solid_check_and_cutter_order
     cutter = Sketchup::Group.new
     cutter.volume = 4.0

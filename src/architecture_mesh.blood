@@ -4,6 +4,8 @@ namespace skp.architecture
 priv struct Mesh {
     op: str = "mesh"
     name: str
+    @std.Json(omit_empty: true)
+    material: str = ""
     vertices: Vec<Vec<f64>> = []
     faces: Vec<Vec<u64>> = []
 }
@@ -30,6 +32,27 @@ priv fn shell(name: str, ring: Vec<Vec<f64>>, dx: f64, dy: f64, dz: f64) -> Mesh
 
 priv fn block(name: str, x: f64, y: f64, z: f64, w: f64, d: f64, h: f64) -> Mesh {
     shell(name, [[x, y, z], [x + w, y, z], [x + w, y, z + h], [x, y, z + h]], 0.0, d, 0.0)
+}
+
+priv fn slab(footprint: Vec<Vec<f64>>, thickness: f64) -> Mesh fails { Invalid } {
+    if footprint.len() < 3 || footprint.len() > 256 {
+        fail Invalid { error: "A slab needs 3 to 256 XY points" }
+    }
+    let ring: Vec<Vec<f64>> = []
+    for v in footprint {
+        if v.len() != 2 { fail Invalid { error: "Each footprint point must be local [x,y] in mm" } }
+        ring.push([v[0], v[1], 0.0])
+    }
+    let issue = skp.geometry.polygon_issue(ring)
+    if !issue.is_empty() { fail Invalid { error: "Invalid slab footprint: $issue" } }
+    let twice_area: f64 = 0.0
+    for i in 1..ring.len() - 1 {
+        let a = ring[i]
+        let b = ring[i+1]
+        twice_area += (a[0]-ring[0][0])*(b[1]-ring[0][1]) - (a[1]-ring[0][1])*(b[0]-ring[0][0])
+    }
+    if twice_area > 0.0 { ring.reverse() }
+    shell("floor", ring, 0.0, 0.0, thickness)
 }
 
 priv fn sort_cuts(mut cuts: Vec<f64>) fails { Invalid } {

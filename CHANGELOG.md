@@ -1,3 +1,16 @@
+## 0.2.0 (2026-12-28)
+
+### Features
+
+- Start from a vector PDF floor plan exported from a drawing program. Give it one known dimension, and your AI app proposes walls and openings to review before it builds them. Scanned plans are not supported.
+- See the proposed walls and openings drawn over the original plan, with a warning about gaps and walls that don't line up.
+- Swing doors open, divide windows into panes, and draw floors in irregular shapes.
+- Place copies of a detail, such as a frame, from one description.
+- Name a test and remove everything it built in one step that you can undo.
+- Check whether something blocks the view from a camera.
+
+Tested live on SketchUp 2027. SketchUp 2026 has only been tested with a simulated model.
+
 ## 0.1.0 (2026-12-27)
 
 ### Features

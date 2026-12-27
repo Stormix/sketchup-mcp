@@ -1,13 +1,15 @@
 Package {
     name: "skp"
     entry: "skp.main"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.25"
     src: "src"
     windows: Windows { product: "SketchUp MCP", description: "Local SketchUp MCP server" }
     deps: [
         Dep { name: "mcp", source: .Blood }
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "pdf", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {

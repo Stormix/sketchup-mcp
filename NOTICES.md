@@ -2,7 +2,7 @@
 
 ## Blood
 
-The Windows executable uses [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), its standard library and the `mcp`, `mcp.stdio` and `jsonrpc` packages. The test suite also uses `verify`. The package lock pins these packages to [427981f4](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46).
+The Windows executable uses [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), its standard library and the `mcp`, `mcp.stdio`, `jsonrpc`, `pdf` and `image` packages. The test suite also uses `verify`. The package lock pins these packages to [427981f4](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46).
 
 Blood is copyright © 2026 Anomaly, licensed under MIT. Keep these files from the Windows x64 release together with this notice when distributing the executable.
 

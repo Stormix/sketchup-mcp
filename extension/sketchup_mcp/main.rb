@@ -8,8 +8,17 @@ require_relative 'views'
 
 module SketchupMCP
   class RevisionObserver < Sketchup::ModelObserver
-    def initialize(session)
+    def initialize(session, bridge)
       @session = session
+      @bridge = bridge
+    end
+
+    def onPostSaveModel(model)
+      return unless model == @session.model && model == Sketchup.active_model
+
+      @bridge.publish(@session.id, Sketchup.version, @session.title)
+    rescue SystemCallError => e
+      warn "SketchUp MCP could not refresh the discovery title: #{e.message}"
     end
 
     def onTransactionCommit(_model)
@@ -75,9 +84,9 @@ module SketchupMCP
       return unless model
 
       @session = Session.new(model)
-      @observer = RevisionObserver.new(@session)
+      @observer = RevisionObserver.new(@session, @bridge)
       model.add_observer(@observer)
-      @bridge.publish(@session.id, Sketchup.version)
+      @bridge.publish(@session.id, Sketchup.version, @session.title)
     end
 
     def detach

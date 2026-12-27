@@ -16,6 +16,18 @@ priv struct Aperture {
     priv material: str = ""
     @std.Json(omit_empty: true)
     priv panel_path: str = ""
+    @std.Json(omit_empty: true)
+    priv hand: str = ""
+    @std.Json(omit_empty: true)
+    priv swing: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    priv frame_width: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    priv mullions: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    priv glass_material: str = ""
+    @std.Json(omit_empty: true)
+    priv definition_key: str = ""
 }
 
 @derive(std.Json)
@@ -48,6 +60,8 @@ priv struct Parameters {
     priv volume_m3: Option<f64> = .None
     @std.Json(omit_empty: true)
     priv openings: Vec<Aperture> = []
+    @std.Json(omit_empty: true)
+    priv footprint: Vec<Vec<f64>> = []
 }
 
 @derive(std.Json)
@@ -84,7 +98,13 @@ priv struct Request {
     priv opening_id: str = ""
     priv panel_path: str = ""
     priv x: f64 = -1.0
-    priv sill: f64 = 0.0
+    priv sill: Option<f64> = .None
+    priv hand: str = ""
+    priv swing: Option<f64> = .None
+    priv frame_width: Option<f64> = .None
+    priv mullions: Option<u64> = .None
+    priv glass_material: str = ""
+    priv footprint: Vec<Vec<f64>> = []
     priv elements: Vec<std.json.Value> = []
     priv members: Vec<Member> = []
 }
@@ -192,7 +212,7 @@ priv fn command(req: Request, base: Vec<f64>, level: str, rise: f64) -> Command 
         width: req.width, depth: req.depth, length: req.length,
         height: req.height ?? 0.0, thickness: req.thickness,
         steps: req.steps, posts: req.posts, radius: req.radius,
-        style: req.style.clone(), openings: req.openings.clone(),
+        style: req.style.clone(), openings: req.openings.clone(), footprint: req.footprint.clone(),
     }
     if req.height.is_none() && (req.op == "wall" || req.op == "column" || req.op == "room" || req.op == "stairs") {
         p.height = rise
@@ -240,7 +260,13 @@ priv fn component(mut batch: Batch, move cmd: Command) fails { Invalid } {
     match p.kind {
         "floor" | "finish" => {
             if p.kind == "finish" && cmd.material.is_empty() { fail Invalid { error: "finish requires material" } }
-            mesh(mut cmd, block(p.kind, 0.0, 0.0, 0.0, dimension(w, "width")?, dimension(d, "depth")?, dimension(t, "thickness")?))
+            let thickness = dimension(t, "thickness")?
+            if p.footprint.is_empty() {
+                mesh(mut cmd, block(p.kind, 0.0, 0.0, 0.0, dimension(w, "width")?, dimension(d, "depth")?, thickness))
+            } else {
+                if w != 0.0 || d != 0.0 { fail Invalid { error: "Specify either footprint or width and depth" } }
+                mesh(mut cmd, slab(p.footprint, thickness)?)
+            }
         },
         "trim" => mesh(mut cmd, block("Trim", 0.0, 0.0, 0.0, dimension(l, "length")?, dimension(t, "thickness")?, h)),
         "column" => {

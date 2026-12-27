@@ -1,0 +1,340 @@
+namespace skp.pdfplan
+
+// Coordinates are calibrated millimetres. Use a consistent orientation even
+// when PDF subpaths walk around opposite sides of a wall in reverse order.
+priv struct FaceLine {
+    priv a: P
+    priv b: P
+    priv u: P
+    priv length: f64
+    priv vertical: bool
+    priv low: f64
+    priv high: f64
+    priv path: u64
+}
+
+@derive(Copy)
+priv struct Strip {
+    priv a: P
+    priv u: P
+    priv length: f64
+    priv thickness: f64
+    priv vertical: bool
+    priv score: f64
+}
+
+priv fn along(u: P, a: P, b: P) -> f64 {
+    (b.x - a.x) * u.x + (b.y - a.y) * u.y
+}
+
+priv fn across(u: P, a: P, b: P) -> f64 {
+    (b.y - a.y) * u.x - (b.x - a.x) * u.y
+}
+
+priv fn advance(a: P, u: P, x: f64, y: f64) -> P {
+    P { x: a.x + x * u.x - y * u.y, y: a.y + x * u.y + y * u.x }
+}
+
+priv fn face_lines(lines: Vec<Segment>, minimum: f64) -> Vec<FaceLine> {
+    let edges: Vec<FaceLine> = []
+    for line in lines {
+        if line.cubic { continue }
+        let length = distance(line.a, line.b)
+        if length < minimum || length <= 0.0 { continue }
+        // Keep both faces of a rounded 45° segment in the same sweep.
+        let vertical = (line.b.x - line.a.x).abs() + 0.01 * length < (line.b.y - line.a.y).abs()
+        let flip = if vertical { line.a.y > line.b.y } else { line.a.x > line.b.x }
+        let a = if flip { line.b } else { line.a }
+        let b = if flip { line.a } else { line.b }
+        let u = P { x: (b.x - a.x) / length, y: (b.y - a.y) / length }
+        let low = if vertical { a.x.min(b.x) } else { a.y.min(b.y) }
+        let high = if vertical { a.x.max(b.x) } else { a.y.max(b.y) }
+        edges.push(FaceLine { a, b, u, length, vertical, low, high, path: line.path })
+    }
+    edges.sort_by { a, b =>
+        if a.vertical != b.vertical {
+            if a.vertical { .Greater } else { .Less }
+        } else {
+            a.low.cmp(b.low).then(a.a.x.cmp(b.a.x)).then(a.a.y.cmp(b.a.y))
+                .then(a.b.x.cmp(b.b.x)).then(a.b.y.cmp(b.b.y))
+        }
+    }
+    let distinct: Vec<FaceLine> = []
+    for edge in edges {
+        if !distinct.is_empty() {
+            let last = distinct[distinct.len() - 1]
+            if edge.a.x == last.a.x && edge.a.y == last.a.y && edge.b.x == last.b.x && edge.b.y == last.b.y { continue }
+        }
+        distinct.push(edge.clone())
+    }
+    distinct
+}
+
+priv fn match_faces(a: FaceLine, b: FaceLine, low: f64, high: f64, minimum: f64) -> Option<Strip> {
+    let y0 = across(a.u, a.a, b.a)
+    let y1 = across(a.u, a.a, b.b)
+    if (y1 - y0).abs() > (b.length * 0.005).min(4.0) { return .None }
+    let offset = (y0 + y1) * 0.5
+    let thickness = offset.abs()
+    if thickness < low - 0.001 || thickness > high + 0.001 { return .None }
+    let start = along(a.u, a.a, b.a).max(0.0)
+    let end = along(a.u, a.a, b.b).min(a.length)
+    let length = end - start
+    if length < minimum - 0.001 || length < a.length.min(b.length) * 0.8 { return .None }
+    let matched = (a.length - length).abs() + (b.length - length).abs()
+    let quality = if a.path == b.path && a.path != 0 { 1.15 } else { 1.0 }
+    .Some(Strip {
+        a: advance(a.a, a.u, start, offset.min(0.0)), u: a.u, vertical: a.vertical,
+        length, thickness, score: length * quality / (1.0 + matched / (length + matched)),
+    })
+}
+
+priv fn parallel_strip(a: Strip, b: Strip) -> bool {
+    a.vertical == b.vertical && (a.u.x * b.u.y - a.u.y * b.u.x).abs() <= 0.003
+}
+
+priv fn overlaps_face(a: Strip, b: Strip) -> bool {
+    if !parallel_strip(a, b) { return false }
+    let start = along(a.u, a.a, b.a)
+    if start >= a.length - 2.0 || start + b.length <= 2.0 { return false }
+    let y = across(a.u, a.a, b.a)
+    y < a.thickness + 1.0 && y + b.thickness > -1.0
+}
+
+priv fn paired_strips(lines: Vec<Segment>, low: f64, high: f64, minimum: f64) -> Vec<Strip> fails { Invalid } {
+    let edges = face_lines(lines, minimum)
+    let candidates: Vec<Strip> = []
+    let pairs: u64 = 0
+    for i in 0..edges.len() {
+        let a = edges[i]
+        for j in (i + 1)..edges.len() {
+            let b = edges[j]
+            if a.vertical != b.vertical || b.low > a.high + high + 4.0 { break }
+            pairs += 1
+            if pairs > 8_000_000 || candidates.len() >= 8192 {
+                fail Invalid { why: "Too many parallel lines. Narrow the PDF paint filters or wall thickness range." }
+            }
+            if match_faces(a, b, low, high, minimum) is .Some(strip) {
+                candidates.push(strip)
+            }
+        }
+    }
+    candidates.sort_by { a, b => b.score.cmp(a.score).then(a.thickness.cmp(b.thickness)) }
+    let strips: Vec<Strip> = []
+    for candidate in candidates {
+        let taken = for chosen in strips {
+            if overlaps_face(chosen, candidate) { break true }
+        } else { false }
+        if taken { continue }
+        if strips.len() >= 2048 {
+            fail Invalid { why: "Too many candidate walls. Filter out symbols and hatching before inferring walls." }
+        }
+        strips.push(candidate)
+    }
+    strips.sort_by { a, b =>
+        if a.vertical != b.vertical {
+            if a.vertical { .Greater } else { .Less }
+        } else if a.vertical { a.a.y.cmp(b.a.y) } else { a.a.x.cmp(b.a.x) }
+    }
+    strips
+}
+
+// A quarter-circle door swing has one tangent perpendicular to the wall
+// at the latch and one parallel to it above the opposite jamb.
+priv fn swing(strip: Strip, corner: P, width: f64, a: P, c1: P, c2: P, b: P) -> bool {
+    let x = along(strip.u, corner, a)
+    let y = across(strip.u, corner, a)
+    let tolerance = (width * 0.08).max(30.0)
+    if y < -tolerance || y > strip.thickness + tolerance { return false }
+    if x.abs().min((x - width).abs()) > tolerance { return false }
+    let opposite = if x < width * 0.5 { width } else { 0.0 }
+    if (along(strip.u, corner, b) - opposite).abs() > tolerance { return false }
+    let rise = across(strip.u, a, b)
+    if (rise.abs() - width).abs() > tolerance { return false }
+    let k = 0.55228475
+    along(strip.u, a, c1).abs() <= tolerance &&
+        across(strip.u, b, c2).abs() <= tolerance &&
+        (across(strip.u, a, c1) - rise * k).abs() <= tolerance &&
+        (along(strip.u, b, c2) - (x - opposite) * k).abs() <= tolerance
+}
+
+priv fn gap_symbol(lines: Vec<Segment>, strip: Strip, start: f64, width: f64, mut examined: u64) -> str fails { Invalid } {
+    if width < 240.0 || width > 6000.0 { return "" }
+    examined += lines.len()
+    if examined > 12_000_000 {
+        fail Invalid { why: "Too many PDF symbols to compare. Refine the stroke or fill filter." }
+    }
+    let corner = advance(strip.a, strip.u, start, 0.0)
+    let bottom = std.f64.INFINITY
+    let top = -std.f64.INFINITY
+    let tolerance = (width * 0.05).min(60.0)
+    for line in lines {
+        if line.cubic {
+            if width >= 480.0 && width <= 2400.0 &&
+                (swing(strip, corner, width, line.a, line.c1, line.c2, line.b) ||
+                 swing(strip, corner, width, line.b, line.c2, line.c1, line.a)) {
+                return "door"
+            }
+            continue
+        }
+        let x0 = along(strip.u, corner, line.a)
+        let x1 = along(strip.u, corner, line.b)
+        if x0.min(x1).abs() > tolerance || (x0.max(x1) - width).abs() > tolerance { continue }
+        let y = across(strip.u, corner, line.a)
+        if y <= 2.0 || y >= strip.thickness - 2.0 || across(strip.u, line.a, line.b).abs() > 3.0 { continue }
+        bottom = bottom.min(y)
+        top = top.max(y)
+    }
+    if top - bottom >= 5.0 { "window" } else { "" }
+}
+
+priv fn same_band(a: Strip, b: Strip) -> bool {
+    if !parallel_strip(a, b) || (a.thickness - b.thickness).abs() > 4.0 { return false }
+    across(a.u, a.a, b.a).abs() <= 4.0 && across(a.u, a.a, advance(b.a, b.u, b.length, 0.0)).abs() <= 4.0
+}
+
+priv fn next_to_face(strips: Vec<Strip>, current: u64) -> bool {
+    let strip = strips[current]
+    for j in (current + 1)..strips.len() {
+        let next = strips[j]
+        if strip.vertical != next.vertical { break }
+        if same_band(strip, next) {
+            return (along(strip.u, strip.a, next.a) - strip.length).abs() <= 3.0
+        }
+    }
+    false
+}
+
+priv fn within_gap(strip: Strip, base: Strip, start: f64, end: f64) -> bool {
+    if !parallel_strip(strip, base) { return false }
+    let x = along(base.u, base.a, strip.a)
+    let y = across(base.u, base.a, strip.a)
+    x >= start - 4.0 && x + strip.length <= end + 4.0 &&
+        y >= -4.0 && y + strip.thickness <= base.thickness + 4.0
+}
+
+// Paired faces stop at the inner corner of a room, which leaves the square
+// between two outer faces empty. Extend one wall across it. Each end joins once,
+// so a partition closes its slot in an outer wall without overlapping it.
+priv fn fill_corners(mut walls: Vec<Wall>, mut warnings: Vec<str>) {
+    let joined: Set<u64> = Set.new()
+    let angled: u64 = 0
+    for i in 0..walls.len() {
+        for j in (i + 1)..walls.len() {
+            for side in 0..4 {
+                let first = side % 2
+                let second = side / 2
+                if joined.contains(i * 2 + first) || joined.contains(j * 2 + second) { continue }
+                let a = wall_end(walls[i], first == 1)
+                let b = wall_end(walls[j], second == 1)
+                if !open_corner(a, b) { continue }
+                if (a.out.x * b.out.x + a.out.y * b.out.y).abs() > 0.02 {
+                    angled += 1
+                    continue
+                }
+                let _ = joined.insert(i * 2 + first)
+                let _ = joined.insert(j * 2 + second)
+                let extra = walls[j].thickness
+                if first == 1 {
+                    walls[i].b = advance(walls[i].b, a.out, extra, 0.0)
+                } else {
+                    walls[i].a = advance(walls[i].a, a.out, extra, 0.0)
+                    for k in 0..walls[i].gaps.len() { walls[i].gaps[k].x += extra }
+                }
+            }
+        }
+    }
+    if angled > 0 && warnings.len() < 128 {
+        warnings.push("Angled wall corners left open: $angled. Close them before relying on areas or volumes.")
+    }
+}
+
+@derive(Copy)
+priv struct WallEnd {
+    priv base: P
+    priv far: P
+    priv out: P
+}
+
+priv fn wall_end(wall: Wall, finish: bool) -> WallEnd {
+    let length = distance(wall.a, wall.b)
+    let u = P { x: (wall.b.x - wall.a.x) / length, y: (wall.b.y - wall.a.y) / length }
+    let base = if finish { wall.b } else { wall.a }
+    let out = if finish { u } else { P { x: -u.x, y: -u.y } }
+    WallEnd { base, far: advance(base, u, 0.0, wall.thickness), out }
+}
+
+// Two ends share an inner corner, and each one faces the other's outer face.
+priv fn open_corner(a: WallEnd, b: WallEnd) -> bool {
+    for i in 0..4 {
+        let (p, p_far) = if i % 2 == 0 { (a.base, a.far) } else { (a.far, a.base) }
+        let (q, q_far) = if i / 2 == 0 { (b.base, b.far) } else { (b.far, b.base) }
+        if distance(p, q) <= 3.0 && along(a.out, p, q_far) > 10.0 && along(b.out, q, p_far) > 10.0 { return true }
+    }
+    false
+}
+
+priv fn infer(lines: Vec<Segment>, min_thickness: f64, max_thickness: f64, min_length: f64, mut warnings: Vec<str>) -> Vec<Wall> fails { Invalid } {
+    if !(min_thickness > 0.0 && max_thickness >= min_thickness && min_length > 0.0) {
+        fail Invalid { why: "Use a positive minimum wall length and an ordered wall thickness range." }
+    }
+    // Keep short piers until adjacent openings have been resolved.
+    let strips = paired_strips(lines, min_thickness, max_thickness, min_length.min(100.0))?
+    // Only door swings and glazing lines of these sizes can match a gap.
+    let symbols: Vec<Segment> = []
+    for line in lines {
+        let span = distance(line.a, line.b)
+        if span >= (if line.cubic { 500.0 } else { 200.0 }) && span <= (if line.cubic { 4000.0 } else { 6200.0 }) {
+            symbols.push(line.clone())
+        }
+    }
+    let used: Set<u64> = Set.new()
+    let walls: Vec<Wall> = []
+    let examined: u64 = 0
+    let unmarked: u64 = 0
+    for i in 0..strips.len() {
+        if used.contains(i) { continue }
+        let base = strips[i]
+        let length = base.length
+        let gaps: Vec<Gap> = []
+        for j in (i + 1)..strips.len() {
+            let next = strips[j]
+            if base.vertical != next.vertical { break }
+            if used.contains(j) || !same_band(base, next) { continue }
+            let start = along(base.u, base.a, next.a)
+            let gap = start - length
+            if gap > 6000.0 { break }
+            if gap <= 3.0 {
+                // A window can have both wall outlines as well as a pair of
+                // glazing lines. Check it before joining continuous strokes.
+                if next_to_face(strips, j) && gaps.len() < 16 &&
+                    gap_symbol(symbols, base, start, next.length, mut examined)? == "window" {
+                    continue
+                }
+            } else {
+                let kind = gap_symbol(symbols, base, length, gap, mut examined)?
+                if kind.is_empty() {
+                    unmarked += 1
+                    break
+                }
+                if gaps.len() == 16 { break }
+                for k in (i + 1)..j {
+                    if within_gap(strips[k], base, length, start) { let _ = used.insert(k) }
+                }
+                gaps.push(Gap { x: length, width: gap, kind: move kind })
+            }
+            length = start + next.length
+            let _ = used.insert(j)
+        }
+        if length < min_length || (gaps.is_empty() && length < base.thickness * 1.5) { continue }
+        walls.push(Wall {
+            a: base.a, b: advance(base.a, base.u, length, 0.0),
+            thickness: base.thickness, gaps: move gaps,
+        })
+    }
+    if unmarked > 0 && warnings.len() < 128 {
+        warnings.push("Unclassified gaps between aligned wall faces: $unmarked. Kept the wall sections separate.")
+    }
+    fill_corners(mut walls, mut warnings)
+    walls
+}

@@ -1,0 +1,47 @@
+namespace skp.assembly
+
+test "assembly sizes parts once and places shared copies before moving the original" {
+    let input = r#"{"op":"place_assembly","id":"frame","size":[1200,80,900],"parts":[{"name":"right","anchor":[1,0,0],"offset":[-40,0,0],"size":[40,80,0],"span":[0,0,1]},{"size":[-80,80,40],"offset":[40,0,0],"span":[1,0,0]}],"placements":[{"origin":[100,200,30],"angle":90},{"origin":[3000,4000,0],"angle":-90}]}"#
+    let output = plan(input)
+    let ops = std.json.Value.parse(output)?.get("ops")?
+    assert ops.len() == 5
+    for i in 0..ops.len() {
+        let op = ops.at(i)?
+        assert skp.schema.validate(op.encode(), "apply").is_empty()
+        if skp.schema.domain(op.get("op")?.as_str() ?? "") == "geometry" {
+            assert skp.geometry.plan(op.encode()).starts_with("[")
+        }
+    }
+    let batch = std.json.decode<Batch>(output)?
+    assert batch.ops[0].origin == [1160.0,0.0,0.0]
+    assert batch.ops[0].size == [40.0,80.0,900.0]
+    assert batch.ops[1].size == [1120.0,80.0,40.0]
+    assert batch.ops[2].op == "group" && batch.ops[2].id == "frame"
+    assert batch.ops[2].paths == ["$$frame-part-1","$$frame-part-2"]
+    let copy = batch.ops[3]
+    assert copy.op == "instance" && copy.id == "frame-2" && copy.path == "$$frame"
+    assert copy.matrix[1] < -0.99999 && copy.matrix[12] == 3000.0 && copy.matrix[13] == 4000.0
+    let first = batch.ops[4]
+    assert first.op == "transform" && first.path == "$$frame"
+    assert first.matrix[1] > 0.99999 && first.matrix[12] == 100.0 && first.matrix[14] == 30.0
+    let wide = std.json.decode<Batch>(plan(input.replace("1200", "1800")))?
+    assert wide.ops[0].origin[0] == 1760.0 && wide.ops[0].size[0] == 40.0
+    assert wide.ops[1].size[0] == 1720.0
+}
+
+test "assembly rejects invalid dimensions, repeated placements and external edits" {
+    let input = r#"{"op":"place_assembly","id":"a","size":[400,50,5],"parts":[{"size":[10,20,5]}],"placements":[{"origin":[0,0,0]}]}"#
+    assert std.json.decode<Batch>(plan(input))?.ops.len() == 2
+    for bad in [
+        input.replace("[10,20,5]", "[10,20,6]"),
+        input.replace("[10,20,5]", "[10,20,0]"),
+        input.replace("[10,20,5]", "[10,20]"),
+        input.replace("[10,20,5]", "[10,20,5],\"path\":\"123\""),
+        input.replace("[0,0,0]", "[0,0,0]}, {\"origin\":[0,0,0],\"angle\":360"),
+        input.replace("[0,0,0]", "[100000000,0,0]"),
+        input.replace("[0,0,0]", "[0,0,0],\"op\":\"erase\""),
+    ] {
+        let result = std.json.Value.parse(plan(bad))?
+        assert result.get_view("error").is_some() && result.get_view("ops").is_none()
+    }
+}

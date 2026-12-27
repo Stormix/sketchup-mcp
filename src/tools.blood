@@ -1,14 +1,14 @@
 namespace skp
 
-priv const INSTRUCTIONS: str = "Use sketchup_session list then status. Select a session before any edit. Search for operations and their schemas. Coordinates and lengths use millimetres, angles use degrees, area uses m² and volume uses m³. Preview proposed changes, then apply against the same revision with a new id. After interruption check receipt or retry the identical batch with that id. Never retry a write with a different id until reconciled."
+priv const INSTRUCTIONS: str = "Use sketchup_session list then status. Select a session before any edit. Search for operations and their schemas. Coordinates and lengths use millimetres, angles use degrees, area uses m² and volume uses m³. Preview proposed changes, then apply against the same revision with a new id. After interruption check receipt or retry the identical batch with that id. Never retry a write with a different id until reconciled. For a floor plan test, calibrate first, inspect the overlay and dimension errors, then show just the footprint, walls and empty openings in one batch. Frame them, report counts, assumptions and elapsed time to first view, then stop. Only add fittings, furnishings, styling or renders on request."
 
 priv fn description(name: str) -> str {
     match name {
         "sketchup_search" => "List operations or search names and descriptions for complete schemas. Use a single term, e.g. wall.",
-        "sketchup_session" => "List local model sessions or get status, capabilities and revision. Look up a receipt, cancel an id, or undo your most recent edit. Undo needs session, revision and a fresh id.",
-        "sketchup_plan" => "Interpret DXF, dimensioned plans, calibrated image traces and explicit design intent. Review uncertainties and returned ops before editing.",
+        "sketchup_session" => "List sessions by title and PID, get status, receipt, cancel or undo. rollback_test removes your named test geometry only. Undo and rollback_test require session, revision and a fresh id.",
+        "sketchup_plan" => "Plan without editing. Use pdf_plan for vector PDF inspection and calibration, layout_check for proposed walls, slabs and profiles, or place_assembly for repeatable parts. Also supports DXF, dimensioned plans and calibrated traces. Inspect uncertainties before editing.",
         "sketchup_query" => "Read a model, inspect geometry, browse materials and scenes or update the agent's selection. Use query, catalog or select operations.",
-        "sketchup_edit" => "Preview or apply one batch to a specific model. Apply needs revision and unique id. Scope one isolates a copy, all explicitly edits shared geometry. Run file operations individually.",
+        "sketchup_edit" => "Preview or apply one batch to a specific model. Apply needs revision and unique id. Scope one isolates a copy, all explicitly edits shared geometry. Use optional test_run for reversible creation-only batches on supported hosts. Run file operations individually.",
         "sketchup_analyze" => "Check measured geometry against intent or report quantities by material, tag and room. Optionally filter by a query operation.",
         "sketchup_file" => "Inspect, generate and reopen separate SKP files using a licensed local SDK. sdk_status checks availability. New output paths only.",
         _ => "",
@@ -17,12 +17,12 @@ priv fn description(name: str) -> str {
 
 priv fn tool_schema(name: str) -> str {
     let common = r#""session":{"type":"string","minLength":1,"maxLength":80},"diagnostics":{"type":"boolean"}"#
-    let receipt = r#""revision":{"type":"integer","minimum":0},"id":{"type":"string","minLength":1,"maxLength":200}"#
+    let receipt = r#""revision":{"type":"integer","minimum":0},"id":{"type":"string","minLength":1,"maxLength":200},"test_run":{"type":"string","minLength":1,"maxLength":64}"#
     let op = r#"{"type":"object","properties":{"op":{"type":"string","minLength":1}},"required":["op"]}"#
     let batch = "\"ops\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":512,\"items\":$op}"
     let (props, required) = match name {
         "sketchup_search" => (r#""query":{"type":"string","maxLength":160}"#, "[]"),
-        "sketchup_session" => ("$common,$receipt,\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"status\",\"receipt\",\"cancel\",\"undo\"]}", "[\"action\"]"),
+        "sketchup_session" => ("$common,$receipt,\"action\":{\"type\":\"string\",\"enum\":[\"list\",\"status\",\"receipt\",\"cancel\",\"undo\",\"rollback_test\"]}", "[\"action\"]"),
         "sketchup_plan" | "sketchup_file" => ("\"operation\":$op", "[\"operation\"]"),
         "sketchup_edit" => ("$common,$receipt,$batch,\"mode\":{\"type\":\"string\",\"enum\":[\"preview\",\"apply\"]},\"scope\":{\"type\":\"string\",\"enum\":[\"one\",\"all\"]}", "[\"mode\",\"session\",\"ops\"]"),
         "sketchup_query" => ("$common,$batch", "[\"ops\"]"),
@@ -61,10 +61,16 @@ priv fn resource(mut session: mcp.Session, request: mcp.Resource.Read) needs { s
 }
 
 priv fn tool_result(raw: str) -> mcp.Tool.Result {
-    let obj = mcp.JsonObject.parse(raw) catch { mcp.Error { .. } => return mcp.Tool.Result.error("Invalid internal response") }
     let value = parse(raw)
+    let png = string(value, "overlay_png")
+    let body = if png.is_empty() { raw.clone() } else { raw.replace(",\"overlay_png\":\"$png\"", "") }
+    let obj = mcp.JsonObject.parse(body) catch { mcp.Error { .. } => return mcp.Tool.Result.error("Invalid internal response") }
     let bad = value.get_view("error").is_some() || field(value, "ok") == .Bool(false)
     let content: Vec<mcp.Content> = []
+    if !png.is_empty() {
+        content.push(.Text(body.clone()))
+        content.push(.Image { data_base64: move png, mime_type: "image/png" })
+    }
     let first = field(value, "results").at(0) ?? .Null
     let images = field(first, "images")
     for i in 0..images.len() {

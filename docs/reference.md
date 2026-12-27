@@ -71,6 +71,16 @@ To apply, change `mode` to `apply`, include the returned integer `revision` and 
 - Portable geometry is the default. Request `native:true` on supported 2027 operations to keep native controls. `portable_copy` requires a fresh absolute path and explicit `acknowledge_loss:true` to detach controls in the new copy. Keep the original. Check newer-file warnings before acknowledging them.
 - Query and inspect views before exporting. Use `capture` with `inline:true` only when image data is needed. A strong match from the collision check requires two filled boxes. Other overlaps are candidates for inspection. See [known limits](#known-limits).
 
+## Named test runs
+
+Select the intended session by title and PID. Verify `capabilities.test_run` in status. Add `"test_run":"Shell"` and `"diagnostics":true` at the top level of both `sketchup_edit` requests. The first successful batch zooms to the new instances. `diagnostics.first_view_ms` measures host processing through the first view refresh.
+
+Use the same server process, session, name and current revision for each batch. Only create portable geometry. You can group, transform or instance new roots by their `$id` in the same batch. Use existing materials and tags. One active run can contain up to 4096 placed roots. File writes, cameras, existing model edits, Ruby and native procedures stay outside the run.
+
+To remove its geometry, call `sketchup_session` with `{"action":"rollback_test","session":"SESSION","test_run":"Shell","revision":2,"id":"cleanup-1"}`, using the actual revision and a fresh ID. Cleanup is one undoable edit. It leaves unused component definitions and the current view intact. It refuses to erase across a model change, another agent's edit, Undo, Redo or an ownership change. After a client restart inspect the model. Use a fresh name for each new run.
+
+For an interior view, query `{"op":"camera_visibility"}` in `sketchup_query.ops`. Optional `eye` and `target` use XYZ in mm. The response includes `blocked` and the nearest hit when present. This checks only the central ray. Glass may count as an obstruction.
+
 ## Local operation and limits
 
 The server speaks MCP 2025-06-18, 2025-11-25 and 2026-07-28. Resources include `sketchup://guide`, `sketchup://operations` and `sketchup://sessions`. Standard output carries MCP frames only. Add `diagnostics:true` to live calls for local timings. Bridge round-trip time includes queueing and SketchUp execution. Blood time excludes that round trip. Image timing is included in host time.
@@ -84,7 +94,7 @@ The host accepts 12 queued jobs, 16 client connections and 512 expanded operatio
 - Live testing has covered SketchUp 27.0.300. SketchUp 2026 has only been tested with a simulated model.
 - `fillet` and `chamfer` shape the corners of a flat profile before it is extruded. They do not round the edges of an existing solid.
 - `loft` needs rings with matching points.
-- Drawings need wall layers or traced paths. Walls are not inferred from every pair of lines, and scanned text is not read.
+- DXF files need wall layers. A [vector PDF](drawings.md#vector-pdf) needs one known dimension, and its walls and openings are guesses to review. Scans and printed dimensions are not read.
 - Overlap checks on bounding boxes report candidates to inspect.
 - SketchUp 27.0.300 crashed once while closing after a test. The cause is unknown. Save your work before you close SketchUp.
 

@@ -18,7 +18,7 @@
       "end": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
       "height": {"type":"number","minimum":0.1,"maximum":100000000},
       "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
-      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}}
+      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"hand":{"type":"string","enum":["left","right"],"description":"Hinge at the left (wall start) or right jamb. Defaults to left."},"swing":{"type":"number","minimum":-90,"maximum":90,"description":"Degrees from closed. Positive opens toward wall local +Y. Defaults to 0."},"frame_width":{"type":"number","minimum":0.1,"maximum":100000000,"description":"Frame and mullion width in mm. Defaults to 5% of the shorter opening dimension."},"mullions":{"type":"integer","minimum":0,"maximum":16,"description":"Vertical dividers between equally spaced panes. Defaults to 0."},"glass_material":{"type":"string","minLength":1,"maxLength":255,"description":"Named material for the glass panes only."},"definition_key":{"type":"string","minLength":1,"maxLength":160},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}}
     },
     "required": ["height","thickness"]
   },
@@ -39,7 +39,7 @@
   },
   {
     "op": "door",
-    "description": "Add or revise a door by opening_id on a wall path. Pass the wall's current parameters as wall, plus opening width and height in mm. Omit x to center. To move or resize an existing door/window also pass its panel_path.",
+    "description": "Add or revise a door by opening_id and current wall parameters. Supply width and height in mm. Omit x to center. Include panel_path to edit an existing door. Omitted sill and fitting options are kept on updates.",
     "action": "apply",
     "properties": {
       "path": {"type":"string","minLength":1,"maxLength":2048},
@@ -49,6 +49,9 @@
       "height": {"type":"number","minimum":0.1,"maximum":100000000},
       "x": {"type":"number","minimum":0,"maximum":100000000},
       "sill": {"type":"number","minimum":0,"maximum":100000000},
+      "hand": {"type":"string","enum":["left","right"],"description":"Hinge at the left (wall start) or right jamb. Defaults to left."},
+      "swing": {"type":"number","minimum":-90,"maximum":90,"description":"Degrees from closed. Positive opens toward wall local +Y. Defaults to 0."},
+      "definition_key": {"type":"string","minLength":1,"maxLength":160},
       "panel_path": {"type":"string","minLength":1,"maxLength":2048},
       "material": {"type":"string","minLength":1,"maxLength":255}
     },
@@ -56,7 +59,7 @@
   },
   {
     "op": "window",
-    "description": "Add or revise a window by opening_id on a wall path. Pass the wall's current parameters as wall, plus opening width and height in mm. Omit x to center. To move or resize an existing door/window also pass its panel_path.",
+    "description": "Add or revise a window by opening_id and current wall parameters. Supply width and height in mm. Omit x to center. Include panel_path to edit an existing window. Omitted sill and fitting options are kept on updates.",
     "action": "apply",
     "properties": {
       "path": {"type":"string","minLength":1,"maxLength":2048},
@@ -66,6 +69,10 @@
       "height": {"type":"number","minimum":0.1,"maximum":100000000},
       "x": {"type":"number","minimum":0,"maximum":100000000},
       "sill": {"type":"number","minimum":0,"maximum":100000000},
+      "frame_width": {"type":"number","minimum":0.1,"maximum":100000000,"description":"Frame and mullion width in mm. Defaults to 5% of the shorter opening dimension."},
+      "mullions": {"type":"integer","minimum":0,"maximum":16,"description":"Vertical dividers between equally spaced panes. Defaults to 0."},
+      "glass_material": {"type":"string","minLength":1,"maxLength":255,"description":"Named material for the glass panes only."},
+      "definition_key": {"type":"string","minLength":1,"maxLength":160},
       "panel_path": {"type":"string","minLength":1,"maxLength":2048},
       "material": {"type":"string","minLength":1,"maxLength":255}
     },
@@ -73,7 +80,7 @@
   },
   {
     "op": "floor",
-    "description": "Rectangular slab extending up from origin, in mm.",
+    "description": "Slab extending up from origin in mm. Supply width and depth, or one simple footprint of local XY points in either winding. Omit the repeated closing point. Angle rotates the footprint about origin.",
     "action": "apply",
     "properties": {
       "id": {"type":"string","minLength":1,"maxLength":160},
@@ -85,11 +92,13 @@
       "storey": {"type":"string","minLength":1,"maxLength":255},
       "origin": {"type":"array","items":{"type":"number","minimum":-100000000,"maximum":100000000},"minItems":3,"maxItems":3},
       "angle": {"type":"number","minimum":-360000,"maximum":360000},
+      "definition_key": {"type":"string","minLength":1,"maxLength":160},
+      "footprint": {"type":"array","minItems":3,"maxItems":256,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-100000000,"maximum":100000000}}},
       "width": {"type":"number","minimum":0.1,"maximum":100000000},
       "depth": {"type":"number","minimum":0.1,"maximum":100000000},
       "thickness": {"type":"number","minimum":0.1,"maximum":100000000}
     },
-    "required": ["width","depth","thickness"]
+    "required": ["thickness"]
   },
   {
     "op": "stairs",
@@ -193,7 +202,7 @@
       "height": {"type":"number","minimum":0.1,"maximum":100000000},
       "thickness": {"type":"number","minimum":0.1,"maximum":100000000},
       "slab": {"type":"number","minimum":0.1,"maximum":100000000},
-      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
+      "openings": {"type":"array","maxItems":16,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":160},"x":{"type":"number","minimum":0,"maximum":100000000},"sill":{"type":"number","minimum":0,"maximum":100000000},"width":{"type":"number","minimum":0.1,"maximum":100000000},"height":{"type":"number","minimum":0.1,"maximum":100000000},"kind":{"type":"string","enum":["opening","door","window"]},"hand":{"type":"string","enum":["left","right"],"description":"Hinge at the left (wall start) or right jamb. Defaults to left."},"swing":{"type":"number","minimum":-90,"maximum":90,"description":"Degrees from closed. Positive opens toward wall local +Y. Defaults to 0."},"frame_width":{"type":"number","minimum":0.1,"maximum":100000000,"description":"Frame and mullion width in mm. Defaults to 5% of the shorter opening dimension."},"mullions":{"type":"integer","minimum":0,"maximum":16,"description":"Vertical dividers between equally spaced panes. Defaults to 0."},"glass_material":{"type":"string","minLength":1,"maxLength":255,"description":"Named material for the glass panes only."},"definition_key":{"type":"string","minLength":1,"maxLength":160},"panel_path":{"type":"string","minLength":1,"maxLength":2048},"material":{"type":"string","minLength":1,"maxLength":255}},"required":["width","height"],"additionalProperties":false}},
       "paths": {"type":"object","additionalProperties":true}
     },
     "required": ["id","width","depth","height","thickness"]

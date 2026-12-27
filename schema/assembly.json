@@ -1,0 +1,38 @@
+[
+  {
+    "op": "place_assembly",
+    "action": "plan",
+    "description": "Plan a reusable assembly of box parts and place linked copies in one edit. Use XYZ mm for size, origin and part offsets. The part starts at offset + anchor × assembly size. Its dimensions are part size + span × assembly size, per axis. The first placement is the original group.",
+    "properties": {
+      "id": {"type":"string","minLength":1,"maxLength":128},
+      "name": {"type":"string","minLength":1,"maxLength":255},
+      "size": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","exclusiveMinimum":0.0254,"maximum":100000000}},
+      "parts": {
+        "type":"array","minItems":1,"maxItems":128,
+        "items":{
+          "type":"object","additionalProperties":false,
+          "properties":{
+            "name":{"type":"string","minLength":1,"maxLength":255},
+            "offset":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000000,"maximum":100000000}},
+            "anchor":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}},
+            "size":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000000,"maximum":100000000}},
+            "span":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0,"maximum":1}}
+          },
+          "required":["size"]
+        }
+      },
+      "placements": {
+        "type":"array","minItems":1,"maxItems":256,
+        "items":{
+          "type":"object","additionalProperties":false,
+          "properties":{
+            "origin":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000000,"maximum":100000000}},
+            "angle":{"type":"number","minimum":-360,"maximum":360,"description":"Counterclockwise rotation about local Z in degrees before translation."}
+          },
+          "required":["origin"]
+        }
+      }
+    },
+    "required": ["id","size","parts","placements"]
+  }
+]

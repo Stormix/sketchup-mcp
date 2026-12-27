@@ -1,0 +1,131 @@
+namespace skp.assembly
+
+@derive(std.Json)
+priv struct Part {
+    priv name: str = ""
+    priv offset: Vec<f64> = [0.0, 0.0, 0.0]
+    priv anchor: Vec<f64> = [0.0, 0.0, 0.0]
+    priv size: Vec<f64>
+    priv span: Vec<f64> = [0.0, 0.0, 0.0]
+}
+
+@derive(std.Json)
+priv struct Placement {
+    priv origin: Vec<f64>
+    priv angle: f64 = 0.0
+}
+
+@derive(std.Json)
+priv struct Request {
+    priv op: str
+    priv id: str
+    priv name: str = ""
+    priv size: Vec<f64>
+    priv parts: Vec<Part>
+    priv placements: Vec<Placement>
+}
+
+@derive(std.Json)
+priv struct Command {
+    priv op: str
+    @std.Json(omit_empty: true)
+    priv id: str = ""
+    @std.Json(omit_empty: true)
+    priv name: str = ""
+    @std.Json(omit_empty: true)
+    priv path: str = ""
+    @std.Json(omit_empty: true)
+    priv paths: Vec<str> = []
+    @std.Json(omit_empty: true)
+    priv origin: Vec<f64> = []
+    @std.Json(omit_empty: true)
+    priv size: Vec<f64> = []
+    @std.Json(omit_empty: true)
+    priv matrix: Vec<f64> = []
+}
+
+@derive(std.Json)
+priv struct Batch { priv ops: Vec<Command> }
+
+@derive(std.Json)
+priv struct Invalid { priv error: str }
+
+priv fn reference(id: str) -> str {
+    let ref = "$$"
+    ref.push(id)
+    move ref
+}
+
+priv fn part_box(part: Part, bounds: Vec<f64>, id: str) -> Command fails { Invalid } {
+    let box = Command { op: "box", id: id.clone(), name: part.name.clone() }
+    for axis in 0..3 {
+        let low = part.offset[axis] + part.anchor[axis] * bounds[axis]
+        let size = part.size[axis] + part.span[axis] * bounds[axis]
+        if size <= 0.0254 || low < 0.0 || low + size > bounds[axis] + 1.0e-8 {
+            fail Invalid { error: "$id must fit the assembly and exceed 0.0254 mm on each axis" }
+        }
+        box.origin.push(low)
+        box.size.push(size)
+    }
+    move box
+}
+
+priv fn matrix(place: Placement, bounds: Vec<f64>) -> Vec<f64> fails { Invalid } {
+    let (s, c) = std.f64.sin_cos(place.angle * 0.017453292519943295)
+    let t = place.origin
+    let xs: Vec<f64> = [0.0, bounds[0]]
+    let ys: Vec<f64> = [0.0, bounds[1]]
+    for x in xs {
+        for y in ys {
+            if (t[0] + c * x - s * y).abs() > 100_000_000.0 ||
+               (t[1] + s * x + c * y).abs() > 100_000_000.0 || t[2] + bounds[2] > 100_000_000.0 {
+                fail Invalid { error: "Assembly placement exceeds the 100 km coordinate limit" }
+            }
+        }
+    }
+    [c,s,0.0,0.0, -s,c,0.0,0.0, 0.0,0.0,1.0,0.0, t[0],t[1],t[2],1.0]
+}
+
+priv fn expand(input: str) -> Batch fails { Invalid } {
+    let error = skp.schema.validate(input, "plan")
+    if !error.is_empty() { fail Invalid { error } }
+    let req = std.json.decode<Request>(input) catch {
+        _ => fail Invalid { error: "Expected assembly size, parts and placements" }
+    }
+    if req.op != "place_assembly" || req.id.trim().is_empty() {
+        fail Invalid { error: "Use place_assembly with a nonblank id" }
+    }
+    let ops: Vec<Command> = []
+    let group = Command { op: "group", id: req.id.clone(), name: req.name.clone() }
+    for i in 0..req.parts.len() {
+        let id = "${req.id}-part-${i + 1}"
+        ops.push(part_box(req.parts[i], req.size, id)?)
+        group.paths.push(reference(id))
+    }
+    ops.push(move group)
+    // The host multiplies each instance matrix by its source transform. Place the original last.
+    for i in 1..req.placements.len() {
+        let place = req.placements[i]
+        for j in 0..i {
+            let other = req.placements[j]
+            if place.origin == other.origin && (place.angle - other.angle).rem_euclid(360.0) == 0.0 {
+                fail Invalid { error: "Duplicate placements at indices $j and $i" }
+            }
+        }
+        ops.push(Command {
+            op: "instance", id: "${req.id}-${i + 1}", path: reference(req.id),
+            matrix: matrix(place, req.size)?,
+        })
+    }
+    let first = req.placements[0]
+    let transform = matrix(first, req.size)?
+    if first.origin != [0.0, 0.0, 0.0] || first.angle != 0.0 {
+        ops.push(Command { op: "transform", path: reference(req.id), matrix: move transform })
+    }
+    Batch { ops: move ops }
+}
+
+pub fn plan(input: str) -> str {
+    let batch = expand(input) catch { e => return std.json.encode(e) }
+    std.json.encode(batch)
+}

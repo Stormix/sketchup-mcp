@@ -16,7 +16,7 @@ module SketchupMCP
     module_function
 
     def handles?(name)
-      name == 'catalog' || write?(name)
+      name == 'catalog' || name == 'camera_visibility' || write?(name)
     end
 
     def write?(name)
@@ -27,6 +27,7 @@ module SketchupMCP
       model = session.model
       case op.fetch('op')
       when 'catalog' then catalog(model, op)
+      when 'camera_visibility' then camera_visibility(model, op)
       when 'material' then material(model, op)
       when 'tag' then tag(model, op)
       when 'paint' then paint(session, op)
@@ -236,9 +237,36 @@ module SketchupMCP
       { 'path' => session.pid(entity), 'type' => entity.typename }
     end
 
+    def point_mm(point)
+      point.to_a.map { |v| v.to_f * 25.4 }
+    end
+
+    def camera_visibility(model, op)
+      camera = model.active_view.camera
+      eye = op['eye'] ? Geom::Point3d.new(mm(op['eye'])) : camera.eye
+      target = op['target'] ? Geom::Point3d.new(mm(op['target'])) : camera.target
+      distance = eye.distance(target).to_f * 25.4
+      tolerance = op.fetch('tolerance_mm', 1.0)
+      raise ArgumentError, 'Eye and target must be distinct' unless distance.positive?
+      unless tolerance >= 0 && tolerance < distance
+        raise ArgumentError, 'tolerance_mm must be nonnegative and smaller than the eye-to-target distance'
+      end
+
+      result = { 'eye' => point_mm(eye), 'target' => point_mm(target), 'target_distance_mm' => distance,
+                 'tolerance_mm' => tolerance, 'blocked' => false }
+      point, path = model.raytest([eye, eye.vector_to(target)], true)
+      return result unless point
+
+      result['hit_point'] = point_mm(point)
+      result['hit_distance_mm'] = eye.distance(point).to_f * 25.4
+      result['blocked'] = result['hit_distance_mm'] + tolerance < distance
+      ids = path.to_a.map { |entity| entity.persistent_id if entity.respond_to?(:persistent_id) }
+      result['hit_path'] = ids.join('.') if !ids.empty? && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+      result
+    end
+
     def camera_data(camera)
-      { 'eye' => camera.eye.to_a.map { |v| v.to_f * 25.4 },
-        'target' => camera.target.to_a.map { |v| v.to_f * 25.4 },
+      { 'eye' => point_mm(camera.eye), 'target' => point_mm(camera.target),
         'up' => camera.up.to_a.map(&:to_f), 'perspective' => camera.perspective?,
         'fov' => camera.perspective? ? camera.fov : nil,
         'ortho_height' => camera.perspective? ? nil : camera.height.to_f * 25.4 }

@@ -18,7 +18,7 @@ Expand-Archive -LiteralPath $archive -DestinationPath $root
 & "$root\bin\blood.exe" --version
 ```
 
-Keep `bin`, `share\blood\std-store` and `share\blood\skill` together. The lockfile uses commit `427981f4d5a53da52eaa1f70b75170bd23c2de46` for MCP, stdio, JSON-RPC and the verification package.
+Keep `bin`, `share\blood\std-store` and `share\blood\skill` together. The lockfile uses commit `427981f4d5a53da52eaa1f70b75170bd23c2de46` for MCP, stdio, JSON-RPC, PDF, image and verification packages.
 
 ## Build and test
 

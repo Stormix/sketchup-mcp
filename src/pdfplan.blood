@@ -1,0 +1,46 @@
+namespace skp.pdfplan
+
+priv struct Invalid { priv why: str }
+
+@derive(Copy)
+priv struct P {
+    priv x: f64
+    priv y: f64
+}
+
+priv struct Segment {
+    priv a: P
+    priv b: P
+    priv c1: P = P { x: 0.0, y: 0.0 }
+    priv c2: P = P { x: 0.0, y: 0.0 }
+    priv cubic: bool = false
+    priv width: f64 = 1.0
+    priv stroke: i64 = 0
+    priv fill: i64 = -1
+    priv path: u64 = 0
+}
+
+priv struct Sheet {
+    priv width: f64
+    priv height: f64
+    priv pages: u64
+    priv lines: Vec<Segment> = []
+    priv warnings: Vec<str> = []
+}
+
+priv struct Wall {
+    priv a: P
+    priv b: P
+    priv thickness: f64
+    priv gaps: Vec<Gap> = []
+}
+
+priv struct Gap {
+    priv x: f64
+    priv width: f64
+    priv kind: str
+}
+
+priv fn distance(a: P, b: P) -> f64 {
+    std.f64.hypot(a.x - b.x, a.y - b.y)
+}

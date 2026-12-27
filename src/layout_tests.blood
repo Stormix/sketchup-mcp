@@ -1,0 +1,47 @@
+namespace skp.layout
+
+priv fn inspect(raw: str) -> Report fails { std.json.Bad } {
+    std.json.decode<Report>(review(std.json.Value.parse(raw)?, 25.0))?
+}
+
+test "wall corners measure the clear gap between faces, not origin offsets" {
+    let plan = r#"[{"op":"wall","id":"a","start":[0,0,0],"end":[1200,0,0],"thickness":150,"height":2800},{"op":"wall","id":"b","origin":[600,156,0],"length":1000,"angle":90,"height":2800,"thickness":100},{"op":"wall","origin":[600,152,3000],"length":1000,"angle":90,"height":2800,"thickness":100}]"#
+    let report = inspect(plan)?
+    assert report.walls == 3 && report.findings.len() == 1
+    let gap = report.findings[0]
+    assert gap.id == "a" && gap.other_id == "b" && gap.distance_mm == 6.0
+    assert gap.at_mm[1] == 150.0 && gap.other_at_mm[1] == 156.0
+    assert inspect(plan.replace("156", "150"))?.findings.is_empty()
+    assert inspect(plan.replace("156", "220"))?.findings.is_empty()
+}
+
+test "layout uses rotated slab footprints and includes extruded profile boundaries" {
+    let plan = r#"[{"op":"floor","angle":90,"origin":[500,0,-80],"footprint":[[0,0],[900,0],[900,500],[0,500]],"thickness":80},{"op":"profile","points":[[510,150,0],[620,150,0],[620,500,0],[510,500,0]],"height":2200},{"op":"box","size":[1,2,3]}]"#
+    let report = inspect(plan)?
+    assert report.floors == 1 && report.profiles == 1 && report.skipped == 1
+    assert report.findings.len() == 1 && !report.truncated
+    assert (report.findings[0].distance_mm - 10.0).abs() < 0.0001
+}
+
+test "a flush joint on reversed wall directions can still have a lateral step" {
+    let plan = r#"[{"op":"wall","length":1200,"height":2800,"thickness":150},{"op":"wall","start":[2500,157,0],"end":[1200,157,0],"height":2800,"thickness":150}]"#
+    let report = inspect(plan)?
+    assert report.findings.len() == 1
+    assert report.findings[0].code == "possible_misalignment" && report.findings[0].distance_mm == 7.0
+    assert inspect(plan.replace("157", "150"))?.findings.is_empty()
+}
+
+test "a vertical profile is measured to its extruded side, not its reference plane" {
+    let plan = r#"[{"op":"profile","points":[[0,300,0],[1000,300,0],[1000,300,2000],[0,300,2000]],"height":90},{"op":"floor","origin":[0,0,-150],"width":2000,"depth":200,"thickness":150}]"#
+    let report = inspect(plan)?
+    assert report.profiles == 1 && report.findings.len() == 1
+    assert report.findings[0].distance_mm == 10.0
+    assert inspect(plan.replace("300", "288"))?.findings.is_empty()
+}
+
+test "layout review covers no empty, invalid or retargeted shapes accidentally" {
+    assert inspect("[]")?.comparisons == 0
+    assert inspect(r#"[{"op":"wall","path":"3"},{"op":"profile","points":[[0]]}]"#)?.skipped == 2
+    assert review(.Null, 20.0).contains("error")
+    assert review(std.json.Value.parse("[]")?, 0.0).contains("error")
+}

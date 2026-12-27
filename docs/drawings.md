@@ -6,6 +6,43 @@
 2. Send the proposed `ops` to `sketchup_edit` with that session, revision and `mode` set to `preview`.
 3. If the geometry and measurements match the drawing, use the same session, revision and operations with `mode` set to `apply` and a fresh request `id`. If the revision changed, inspect the model and preview again.
 
+## Vector PDF
+
+Export the plan as a vector PDF from the drawing program. This proposes walls and empty openings only.
+
+Use `sketchup_plan` with just `op: "pdf_plan"`, `file` and an optional 1-based `page` to see the source vectors, page size and a sample of paint styles. This inspection produces no edits. With known dimensions you can go straight to a proposal.
+
+```json
+{
+  "operation": {
+    "op": "pdf_plan",
+    "file": "C:\\Drawings\\synthetic.pdf",
+    "page": 1,
+    "reference": {"a": [40,90], "b": [320,90], "distance_mm": 5600},
+    "checks": [
+      {"a": [100,90], "b": [145,90], "distance_mm": 900},
+      {"a": [205,90], "b": [265,90], "distance_mm": 1200}
+    ],
+    "height": 2700
+  }
+}
+```
+
+Coordinates use the displayed page in PDF points, with the origin at bottom left and Y up. Use `scale_mm` instead of `reference` when you know the mm per point. For instance, 5600 mm across 280 points gives 20 mm per point. `dimensions[].error_mm` is measured minus expected. Check each residual over `tolerance_mm` (default 5 mm) before applying. Neither printed dimensions nor text labels are read automatically.
+
+The PNG shows source vectors in gray, inferred walls in teal and proposed openings in orange. Set `overlay: false` to omit the image. Only the extracted linework appears in the background. The overlay uses the entire displayed page, including paths excluded from inference. The longest side is 1200 pixels. Convert image positions to page coordinates using the page size and invert Y.
+
+- Use `stroke_rgb` or `fill_rgb` as packed RGB integers (black 0, red 16711680, absent −1). Filter by `min_width_pt` or `max_width_pt` to exclude fine symbols. A filter may also exclude a door arc.
+- Parallel faces 70–400 mm apart suggest walls. Override `min_thickness`, `max_thickness` and `min_length` (default 250 mm) in mm. The matcher keeps sloping runs and short piers during pairing. It looks for a quarter-circle cubic swing or parallel glazing lines between sections. Unmarked gaps stay separate. Walls that meet at a right angle are joined at the corner. Other angled corners stay open and are reported. Hidden PDF layers are read like visible ones. Parallel symbols can cause false positives.
+- `assumptions` distinguishes inferred values. Set `height`, `door_height`, `window_height` and `sill` in mm to replace defaults of 2700, 2100, 1200 and 900. Each proposed opening is an empty cut. Use [fittings and slabs](fittings.md) or [repeatable assemblies](assemblies.md) only when requested.
+- Use a local vector PDF up to 32 MiB. Content decoding is bounded to 32 MiB and 100,000 path segments. Complex clips can be approximated. Unsupported filters, inline images and scans may require a vector export or a calibrated trace. No OCR runs.
+
+## Check layout before applying
+
+The proposal includes a `layout` report for supported operations. To check a revised list, pass `{"operation":{"op":"layout_check","ops":[...],"tolerance_mm":25}}` to `sketchup_plan`. This tolerance is the search distance for near misses. Check `findings`, `skipped` and `truncated`. The check compares projected perimeters of top-level walls, slabs and horizontal or vertical profiles at overlapping elevations. It flags gaps and lateral wall offsets. Tilted profiles, nested storeys and edits to existing paths are outside its scope. Passing this check establishes neither drawing fidelity nor clearance.
+
+For a reversible test, use the same `test_run` name on preview and apply. See [named test runs](reference.md#named-test-runs).
+
 ## Dimensioned plans
 
 These are complete arguments to `sketchup_plan`. Coordinates and dimensions are millimetres. This example proposes a wall with a centered door and a separate floor.

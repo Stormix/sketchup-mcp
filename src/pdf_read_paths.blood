@@ -1,0 +1,152 @@
+namespace skp.pdfplan
+
+priv struct PdfPath {
+    priv lines: Vec<Segment> = []
+    priv start: P = P { x: 0.0, y: 0.0 }
+    priv cursor: P = P { x: 0.0, y: 0.0 }
+    priv id: u64 = 0
+    priv clipping: bool = false
+}
+
+priv fn pdf_start(mut reader: PdfReader, mut path: PdfPath, point: P) {
+    reader.paths += 1
+    path.id = reader.paths
+    path.start = point
+    path.cursor = point
+}
+
+priv fn pdf_line(mut reader: PdfReader, mut path: PdfPath, endpoint: P, controls: Option<(P, P)>) fails { pdf.Error } {
+    if path.id == 0 { fail .Unsupported { what: "path segment without a current point" } }
+    reader.edges += 1
+    if reader.edges > 100_000 { fail .LimitExceeded { what: "100000 path segments. Split the drawing." } }
+    let line = Segment { a: path.cursor, b: endpoint, path: path.id }
+    if controls is .Some(pair) {
+        let (first, second) = pair
+        line.cubic = true
+        line.c1 = first
+        line.c2 = second
+    }
+    if line.cubic || distance(line.a, line.b) > 1.0e-8 { path.lines.push(line) }
+    path.cursor = endpoint
+}
+
+priv fn pdf_close(mut reader: PdfReader, mut path: PdfPath) fails { pdf.Error } {
+    let start = path.start
+    if path.id != 0 { pdf_line(mut reader, mut path, start, .None)? }
+}
+
+priv fn pdf_construct(mut reader: PdfReader, mut path: PdfPath, m: PdfMatrix, op: str, values: Vec<f64>) fails { pdf.Error } {
+    if op == "h" {
+        pdf_close(mut reader, mut path)?
+        return
+    }
+    let p = pdf_transform(m, values[0], values[1])?
+    if op == "m" {
+        pdf_start(mut reader, mut path, p)
+    } else if op == "l" {
+        pdf_line(mut reader, mut path, p, .None)?
+    } else if op == "re" {
+        pdf_start(mut reader, mut path, p)
+        let x = values[0] + values[2]
+        let y = values[1] + values[3]
+        pdf_line(mut reader, mut path, pdf_transform(m, x, values[1])?, .None)?
+        pdf_line(mut reader, mut path, pdf_transform(m, x, y)?, .None)?
+        pdf_line(mut reader, mut path, pdf_transform(m, values[0], y)?, .None)?
+        pdf_close(mut reader, mut path)?
+    } else {
+        let q = pdf_transform(m, values[2], values[3])?
+        if op == "c" {
+            let end = pdf_transform(m, values[4], values[5])?
+            pdf_line(mut reader, mut path, end, .Some((p, q)))?
+        } else {
+            let pair = if op == "v" { (path.cursor, p) } else { (p, q) }
+            pdf_line(mut reader, mut path, q, .Some(pair))?
+        }
+    }
+}
+
+priv fn pdf_interval(a: f64, delta: f64, low: f64, high: f64) -> (f64, f64) {
+    if delta == 0.0 {
+        if a < low || a > high { return (1.0, 0.0) }
+        return (0.0, 1.0)
+    }
+    let x = (low - a) / delta
+    let y = (high - a) / delta
+    (x.min(y), x.max(y))
+}
+
+priv fn pdf_output(mut reader: PdfReader, state: PdfState, edge: Segment, stroke: bool, fill: bool) fails { pdf.Error } {
+    let clip = state.clip
+    if clip.left >= clip.right || clip.bottom >= clip.top { return }
+    let line = edge.clone()
+    let dx = edge.b.x - edge.a.x
+    let dy = edge.b.y - edge.a.y
+    if edge.cubic {
+        let bounds = pdf_bounds(edge.a, edge.b)
+        pdf_expand(mut bounds, edge.c1)
+        pdf_expand(mut bounds, edge.c2)
+        if bounds.right < clip.left || bounds.left > clip.right || bounds.top < clip.bottom || bounds.bottom > clip.top { return }
+        if bounds.left < clip.left || bounds.right > clip.right || bounds.bottom < clip.bottom || bounds.top > clip.top {
+            pdf_warning(mut reader, "A curve crosses a clipping boundary. Check the full curve in the preview.")
+        }
+    } else {
+        let (x0, x1) = pdf_interval(edge.a.x, dx, clip.left, clip.right)
+        let (y0, y1) = pdf_interval(edge.a.y, dy, clip.bottom, clip.top)
+        let start = x0.max(y0).max(0.0)
+        let end = x1.min(y1).min(1.0)
+        if start >= end { return }
+        if start > 0.0 { line.a = P { x: edge.a.x + start * dx, y: edge.a.y + start * dy } }
+        if end < 1.0 { line.b = P { x: edge.a.x + end * dx, y: edge.a.y + end * dy } }
+    }
+    let m = state.matrix
+    let len = distance(edge.a, edge.b)
+    // Measure stroke thickness perpendicular to the transformed line, including nonuniform scales.
+    let scale = if len > 1.0e-8 {
+        std.f64.hypot(m.d * dx - m.c * dy, m.a * dy - m.b * dx) / len
+    } else { (m.a * m.d - m.b * m.c).abs().sqrt() }
+    line.width = if stroke { state.width * scale } else { 0.0 }
+    line.stroke = if stroke { state.stroke } else { -1 }
+    line.fill = if fill { state.fill } else { -1 }
+    if reader.sheet.lines.len() >= 100_000 { fail .LimitExceeded { what: "100000 visible vector segments" } }
+    reader.sheet.lines.push(line)
+}
+
+priv fn pdf_clip_bounds(mut reader: PdfReader, path: PdfPath) -> PdfBox {
+    if path.lines.is_empty() { return PdfBox { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 } }
+    let first = path.lines[0]
+    let bounds = pdf_bounds(first.a, first.b)
+    let rectangle = path.lines.len() == 4
+    for line in path.lines {
+        pdf_expand(mut bounds, line.a)
+        pdf_expand(mut bounds, line.b)
+        if line.cubic {
+            pdf_expand(mut bounds, line.c1)
+            pdf_expand(mut bounds, line.c2)
+        }
+        if line.cubic || line.path != first.path || (line.a.x != line.b.x && line.a.y != line.b.y) { rectangle = false }
+    }
+    if !rectangle { pdf_warning(mut reader, "Clipping a nonrectangular path uses its enclosing rectangle.") }
+    bounds
+}
+
+priv fn pdf_finish(mut reader: PdfReader, mut path: PdfPath, mut state: PdfState, op: str) fails { pdf.Error } {
+    if op == "s" || op == "b" || op == "b*" { pdf_close(mut reader, mut path)? }
+    if op != "n" {
+        let fill = op != "s" && op != "S"
+        let stroke = op != "f" && op != "F" && op != "f*"
+        let start = path.start
+        for i in 0..path.lines.len() {
+            let edge = path.lines[i]
+            if i == 0 || path.lines[i - 1].path != edge.path { start = edge.a }
+            pdf_output(mut reader, state, edge, stroke, fill)?
+            // A fill implicitly closes every subpath. An open stroke stays open.
+            if fill && (i + 1 == path.lines.len() || path.lines[i + 1].path != edge.path) && distance(start, edge.b) > 1.0e-8 {
+                pdf_output(mut reader, state, Segment { a: edge.b, b: start, path: edge.path }, false, true)?
+            }
+        }
+    }
+    if path.clipping { state.clip = pdf_intersect(state.clip, pdf_clip_bounds(mut reader, path)) }
+    path.lines.clear()
+    path.id = 0
+    path.clipping = false
+}

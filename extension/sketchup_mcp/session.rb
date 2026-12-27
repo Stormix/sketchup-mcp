@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'test_run'
+
 module SketchupMCP
   class Session
     MAX_OPS = 512
@@ -17,13 +19,21 @@ module SketchupMCP
       @selections = {}
       @receipts = {}
       @receipt_bytes = 0
+      @used_test_names = {}
       @allow_ruby = false
+    end
+
+    def title
+      text = model.respond_to?(:title) ? model.title.to_s.scrub : ''
+      text = text.gsub(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/, '').gsub(/[\\:]/, '/').rpartition('/').last.strip
+      text.empty? ? 'Untitled' : text[0, 120]
     end
 
     def changed!
       @cache.clear
       @revision += 1
       @undo_owner = nil
+      @test_run = nil
     end
 
     def retire!
@@ -48,7 +58,7 @@ module SketchupMCP
       key = request.fetch('id')
       return receipt(key) if action == 'receipt'
 
-      writing = %w[apply undo].include?(action)
+      writing = Job::WRITES.include?(action)
       if writing
         if @receipts.key?(key)
           raise 'request id reused with different content' unless @receipts[key][0] == job.fingerprint
@@ -60,13 +70,21 @@ module SketchupMCP
       job.check!
       check_revision! if writing
 
+      if %w[test_apply test_preview rollback_test].include?(action)
+        run = named_run(request.fetch('test_run'), rollback: action == 'rollback_test')
+      elsif request.key?('test_run')
+        raise 'test_run requires a named test action'
+      end
       results = case action
                 when 'status' then [status]
                 when 'undo' then [undo]
+                when 'rollback_test' then rollback_test(run)
+                when 'test_apply', 'test_preview' then batch(action.delete_prefix('test_'), request.fetch('ops'), run)
                 when 'query', 'apply', 'preview' then batch(action, request.fetch('ops'))
                 else raise 'unknown action'
                 end
       response = { 'ok' => true, 'session' => id, 'revision' => revision, 'results' => results }
+      response['test_run'] = run.summary(run == @test_run) if run
       if request['diagnostics']
         @metrics['host_ms'] = now - @started
         @metrics['calls'] = results.size
@@ -175,11 +193,36 @@ module SketchupMCP
     def status
       capabilities = Geometry.capabilities(model).merge(Views.capabilities(model))
       capabilities['ruby'] = allow_ruby
-      { 'build' => Sketchup.version, 'ruby' => RUBY_VERSION, 'pid' => Process.pid,
-        'capabilities' => capabilities, 'selection' => agent_selection }
+      capabilities['test_run'] = true
+      result = { 'build' => Sketchup.version, 'ruby' => RUBY_VERSION, 'pid' => Process.pid,
+                 'title' => title, 'capabilities' => capabilities, 'selection' => agent_selection }
+      result['test_run'] = @test_run.summary(true) if @test_run&.owner == @agent
+      result
     end
 
-    def batch(action, ops)
+    def named_run(name, rollback:)
+      unless name.is_a?(String) && name.size.between?(1, 64) &&
+             !name.match?(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/) && name.match?(/\S/)
+        raise 'test_run requires 1 to 64 visible characters'
+      end
+      raise 'test runs require scope one' unless scope == 'one'
+      if @test_run
+        raise 'another test run is active' unless @test_run.owner == @agent && @test_run.name == name
+
+        return @test_run
+      end
+      raise 'test run is inactive or the model changed, use a fresh name' if rollback || @used_test_names.key?(name)
+
+      TestRun.new(@agent, name)
+    end
+
+    def rollback_test(run)
+      result = transaction("MCP remove test #{run.name}") { [run.erase(self)] }
+      @test_run = nil
+      result
+    end
+
+    def batch(action, ops, run = nil)
       unless ops.is_a?(Array) && ops.size.between?(1, MAX_OPS) && ops.all? { |op| op.is_a?(Hash) }
         raise "provide 1 to #{MAX_OPS} operations"
       end
@@ -199,6 +242,7 @@ module SketchupMCP
           raise "#{name} must run alone"
         end
       end
+      roots = run&.validate(model, ops)
       return ops.map { |op| preview(op) } if action == 'preview'
       return ops.map { |op| execute(op) } if action == 'query'
 
@@ -212,7 +256,7 @@ module SketchupMCP
       end
       authorize_ruby!(ops.first.fetch('code')) if name == 'ruby'
       @referenced = references(ops).flat_map { |ref| ref.split('.') }.to_h { |n| [n, true] }
-      edit(ops)
+      edit(ops, run, roots)
     end
 
     def execute(op)
@@ -226,24 +270,52 @@ module SketchupMCP
       Geometry.apply(self, op)
     end
 
-    def edit(ops)
+    def edit(ops, run, roots)
+      camera = Views.snapshot_camera(model) if ops.any? { |op| op['op'] == 'camera' }
+      label = run ? "MCP test #{run.name}" : "MCP #{ops.first['op']} (#{ops.size})"
+      previous = revision
+      added = nil
+      results = transaction(label, camera) do
+        rows = ops.map do |op|
+          result = execute(op)
+          cache.clear
+          result
+        end
+        added = run.collect(self, roots, rows) if run
+        rows
+      end
+      if run
+        run.committed(added)
+        @used_test_names[run.name] = true
+        @test_run = revision == previous + 1 ? run : nil
+        frame_test(added.values) if @test_run && run.first_batch?
+      end
+      results
+    end
+
+    def frame_test(instances)
+      view = model.active_view
+      view.zoom(instances)
+      view.refresh
+      record_time('first_view_ms', now - @started)
+    rescue StandardError => e
+      # A camera error after commit must not turn a successful write into a failed reply.
+      @metrics['view_warning'] = e.message.to_s.scrub[0, 256]
+    end
+
+    def transaction(label, camera = nil)
       raise 'finish the active group or component edit first' if model.active_path
 
       selection = model.selection.to_a
-      camera = Views.snapshot_camera(model) if ops.any? { |op| op['op'] == 'camera' }
       @job.check!
       check_revision!
-      opened = model.start_operation("MCP #{ops.first['op']} (#{ops.size})", true)
+      opened = model.start_operation(label, true)
       raise 'SketchUp refused the operation' unless opened
 
       begin
         check_revision!
         cache.clear
-        results = ops.map do |op|
-          result = execute(op)
-          cache.clear
-          result
-        end
+        results = yield
         raise 'batch result exceeds frame limit' if JSON.generate(results).bytesize > FRAME_BYTES - 2048
 
         restore_selection(selection)

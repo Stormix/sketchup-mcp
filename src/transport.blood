@@ -15,6 +15,7 @@ priv struct Endpoint {
     priv build: str
     priv ruby: str
     priv pid: u64
+    priv title: str = ""
 }
 
 @derive(std.Json)
@@ -23,6 +24,7 @@ priv struct PublicHost {
     priv build: str
     priv ruby: str
     priv pid: u64
+    priv title: str
 }
 
 priv fn error(message: str) -> str {
@@ -42,6 +44,17 @@ priv fn valid(ep: Endpoint, name: str) -> bool {
     ep.port > 0 && ep.pid > 0 && hex(ep.session, 32) && hex(ep.token, 64) &&
         name == "${ep.session}.json" && ep.build.len() <= 80 && ep.ruby.len() <= 80 &&
         !ep.build.contains(ep.token) && !ep.ruby.contains(ep.token)
+}
+
+priv fn display_title(ep: Endpoint) -> str {
+    let title = ep.title.trim()
+    if title.is_empty() || title.len() > 480 || title.contains(ep.token) ||
+        title.contains("/") || title.contains("\\") || title.contains(":") { return "Unknown" }
+    for c in title.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202E) ||
+            (c >= 0x2066 && c <= 0x2069) { return "Unknown" }
+    }
+    title
 }
 
 priv fn directory() -> str needs { std.sys.Env } {
@@ -78,7 +91,8 @@ priv fn discover(dir: str) -> Vec<Endpoint> needs { std.sys.Process, std.sys.Fs 
 pub fn sessions() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let visible: Vec<PublicHost> = []
     for ep in discover(directory()) {
-        visible.push(PublicHost { session: ep.session.clone(), build: ep.build.clone(), ruby: ep.ruby.clone(), pid: ep.pid })
+        visible.push(PublicHost { session: ep.session.clone(), build: ep.build.clone(), ruby: ep.ruby.clone(),
+            pid: ep.pid, title: display_title(ep) })
     }
     "{\"sessions\":${std.json.encode(visible)}}"
 }
@@ -111,7 +125,7 @@ pub fn send(target: str, request: str) -> str needs { std.sys.Process, std.sys.F
     frame.push_str(request[1..request.len()])
     frame.push_byte('\n')
     if frame.len() > LIMIT { return error("Bridge request exceeds 4 MiB") }
-    let retry = action == "status" || action == "preview" || action == "receipt"
+    let retry = action == "status" || action == "preview" || action == "test_preview" || action == "receipt"
     let reply = Pool.exchange(ep.session, ep.port, frame, retry)
     if reply.contains(ep.token) { return error("Unexpected bridge reply") }
     reply

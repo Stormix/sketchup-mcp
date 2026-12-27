@@ -12,7 +12,7 @@ $staging = "$rbz.tmp"
 [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $root 'extension'),$staging)
 [IO.File]::Move($staging,$rbz,$true)
 $files = @('sketchup-mcp.exe','sketchup-mcp.rbz','Setup.ps1','Verify.ps1','README.md','NOTICES.md','LICENSE')
-foreach ($guide in 'build','drawings','installer','interfaces','offline','query','reference','releasing','verification') {
+foreach ($guide in 'assemblies','build','drawings','fittings','installer','interfaces','offline','query','reference','releasing','verification') {
     $files += "docs/$guide.md"
 }
 foreach ($file in Get-ChildItem (Join-Path $root 'notices') -File -Recurse) {

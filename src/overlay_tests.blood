@@ -1,0 +1,35 @@
+namespace skp.pdfplan
+
+test "overlay aligns calibrated wall faces, openings, clipped strokes and Beziers in a PNG" {
+    let sheet = Sheet { width: 1200.0, height: 300.0, pages: 1, lines: [
+        Segment { a: P { x: -1.0e8, y: 190.5 }, b: P { x: 100.0, y: 190.5 } },
+        Segment {
+            a: P { x: 500.0, y: 200.0 }, b: P { x: 700.0, y: 200.0 }, cubic: true,
+            c1: P { x: 500.0, y: 280.0 }, c2: P { x: 700.0, y: 280.0 }
+        }
+    ] }
+    let wall = Wall {
+        a: P { x: 200.0, y: 160.0 }, b: P { x: 1400.0, y: 160.0 }, thickness: 40.0,
+        gaps: [Gap { x: 400.0, width: 300.0, kind: "door" }]
+    }
+    let encoded = overlay(sheet, [wall], 2.0)?
+    let png = std.enc.base64_decode_vec(encoded, .Standard)?
+    let raster = image.png_decode(png.view_of(), image.Caps.default(), .Libpng)?
+    assert raster.w == 1200 && raster.h == 300
+    let teal: u64 = ((299 - 90) * 1200 + 250) * 4
+    let orange: u64 = ((299 - 90) * 1200 + 350) * 4
+    let clear: u64 = ((299 - 70) * 1200 + 250) * 4
+    assert raster.pixels[teal] < raster.pixels[teal + 1]
+    assert raster.pixels[orange] > raster.pixels[orange + 1]
+    assert raster.pixels[clear] == 255
+    assert raster.pixels[(299 - 190) * 1200 * 4] < 200
+    assert raster.pixels[((299 - 259) * 1200 + 600) * 4] < 250
+}
+
+test "overlay rejects invalid dimensions and bounds pathological overdraw" {
+    let bad = Sheet { width: 0.0, height: 500.0, pages: 1 }
+    assert (try overlay(bad, [], 1.0)).is_err()
+    let plot = Plot { width: 80, height: 80, pixels: Vec.filled(80 * 80 * 4, 255), budget: 4 }
+    let vertical = Segment { a: P { x: 5.0, y: -1.0e11 }, b: P { x: 5.0, y: 1.0e11 } }
+    assert (try plot_source(mut plot, vertical, 1.0)).is_err()
+}

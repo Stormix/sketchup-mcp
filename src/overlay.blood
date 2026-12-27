@@ -1,0 +1,150 @@
+namespace skp.pdfplan
+
+priv struct Plot {
+    priv width: u64
+    priv height: u64
+    priv pixels: Vec<u8>
+    priv budget: u64 = 32_000_000
+}
+
+@derive(Copy)
+priv struct Ink {
+    priv rgb: [f64; 3]
+    priv opacity: f64
+}
+
+priv fn plot_limit(x: f64, bound: u64) -> u64 {
+    x.max(0.0).min(bound.to_f64()).to_u64()
+}
+
+priv fn plot_point(p: P, factor: f64) -> P fails { Invalid } {
+    let q = P { x: p.x * factor, y: p.y * factor }
+    if !(q.x.abs() <= 1.0e12 && q.y.abs() <= 1.0e12) {
+        fail Invalid { why: "Overlay coordinates exceed the drawing range. Check page dimensions and scale." }
+    }
+    q
+}
+
+priv fn plot_band(mut plot: Plot, a: P, b: P, width: f64, ink: Ink) fails { Invalid } {
+    let len = distance(a, b)
+    if len < 0.0001 { return }
+    let half = width * 0.5
+    let span = half + 1.0
+    if a.x.max(b.x) < -span || a.y.max(b.y) < -span ||
+        a.x.min(b.x) > plot.width.to_f64() + span || a.y.min(b.y) > plot.height.to_f64() + span { return }
+
+    // Scan along the dominant axis so a thin diagonal costs only its painted area.
+    let swap = (b.y - a.y).abs() > (b.x - a.x).abs()
+    let (u, v, end_u, end_v, columns, rows) = if swap {
+        (a.y, a.x, b.y, b.x, plot.height, plot.width)
+    } else {
+        (a.x, a.y, b.x, b.y, plot.width, plot.height)
+    }
+    let du = (end_u - u) / len
+    let dv = (end_v - v) / len
+    let radius = span / du.abs()
+    let from = plot_limit(u.min(end_u) - span, columns)
+    let until = plot_limit((u.max(end_u) + span).ceil(), columns)
+    for i in from..until {
+        let dx = i.to_f64() + 0.5 - u
+        let center = v + dx * dv / du
+        let low = plot_limit(center - radius, rows)
+        let high = plot_limit((center + radius).ceil(), rows)
+        let cost = high - low + 1
+        if cost > plot.budget {
+            fail Invalid { why: "Overlay too dense. Filter the drawing or omit the preview image." }
+        }
+        plot.budget -= cost
+        for j in low..high {
+            let dy = j.to_f64() + 0.5 - v
+            let along = dx * du + dy * dv
+            let side = half - (dy * du - dx * dv).abs()
+            let inset = side.min(along).min(len - along)
+            if inset <= -0.5 { continue }
+            let alpha = (inset + 0.5).min(1.0) * (if inset < 1.35 { 1.0 } else { ink.opacity })
+            let (x, y) = if swap { (j, i) } else { (i, j) }
+            let index = ((plot.height - 1 - y) * plot.width + x) * 4
+            for k in 0..3 {
+                let under = plot.pixels[index + k].to_f64()
+                plot.pixels[index + k] = (under + (ink.rgb[k] - under) * alpha + 0.5).to_u8()
+            }
+        }
+    }
+}
+
+priv fn plot_source(mut plot: Plot, line: Segment, zoom: f64) fails { Invalid } {
+    let ink = Ink { rgb: [132.0, 141.0, 154.0], opacity: 1.0 }
+    let width = (line.width * zoom).max(1.15).min(3.0)
+    let a = plot_point(line.a, zoom)?
+    let b = plot_point(line.b, zoom)?
+    if !line.cubic {
+        plot_band(mut plot, a, b, width, ink)?
+        return
+    }
+    let c = plot_point(line.c1, zoom)?
+    let d = plot_point(line.c2, zoom)?
+    let length = distance(a, c) + distance(c, d) + distance(d, b)
+    let steps = length.sqrt().ceil().max(4.0).min(48.0).to_u64()
+    let prev = a
+    for i in 1..=steps {
+        let t = i.to_f64() / steps.to_f64()
+        let s = 1.0 - t
+        let q = P {
+            x: s*s*s*a.x + 3.0*s*s*t*c.x + 3.0*s*t*t*d.x + t*t*t*b.x,
+            y: s*s*s*a.y + 3.0*s*s*t*c.y + 3.0*s*t*t*d.y + t*t*t*b.y
+        }
+        plot_band(mut plot, prev, q, width, ink)?
+        prev = q
+    }
+}
+
+priv fn plot_wall(mut plot: Plot, wall: Wall, factor: f64) fails { Invalid } {
+    let a = plot_point(wall.a, factor)?
+    let b = plot_point(wall.b, factor)?
+    let len = distance(a, b)
+    if len < 0.0001 { return }
+    let dx = (b.x - a.x) / len
+    let dy = (b.y - a.y) / len
+    let thickness = wall.thickness * factor
+    if !(thickness > 0.0 && thickness <= 1.0e12) {
+        fail Invalid { why: "Overlay needs a positive wall thickness in the drawing range." }
+    }
+    let left = P { x: -dy * thickness * 0.5, y: dx * thickness * 0.5 }
+    let start = P { x: a.x + left.x, y: a.y + left.y }
+    let end = P { x: b.x + left.x, y: b.y + left.y }
+    let teal = Ink { rgb: [0.0, 115.0, 116.0], opacity: 0.33 }
+    let orange = Ink { rgb: [222.0, 86.0, 10.0], opacity: 0.72 }
+    plot_band(mut plot, start, end, thickness.max(2.0), teal)?
+    for gap in wall.gaps {
+        let x = gap.x * factor
+        let x2 = (gap.x + gap.width) * factor
+        if !(x >= 0.0 && x2 > x && x2 <= len + 0.001) {
+            fail Invalid { why: "Overlay opening lies outside its wall." }
+        }
+        let p = P { x: start.x + x * dx, y: start.y + x * dy }
+        let q = P { x: start.x + x2 * dx, y: start.y + x2 * dy }
+        plot_band(mut plot, p, q, thickness.max(3.0), orange)?
+    }
+}
+
+priv fn overlay(sheet: Sheet, walls: Vec<Wall>, scale: f64) -> str fails { Invalid } {
+    if !(sheet.width > 0.0 && sheet.height > 0.0 && scale > 0.0 &&
+        sheet.width.is_finite() && sheet.height.is_finite() && scale.is_finite()) {
+        fail Invalid { why: "Overlay needs positive page dimensions and a positive scale." }
+    }
+    let zoom = 1200.0 / sheet.width.max(sheet.height)
+    if !zoom.is_finite() { fail Invalid { why: "PDF page is too small to display." } }
+    let width = (sheet.width * zoom + 0.5).max(1.0).min(1200.0).to_u64()
+    let height = (sheet.height * zoom + 0.5).max(1.0).min(1200.0).to_u64()
+    let plot = Plot { width, height, pixels: Vec.filled(width * height * 4, 255) }
+    for line in sheet.lines { plot_source(mut plot, line, zoom)? }
+    for wall in walls { plot_wall(mut plot, wall, zoom / scale)? }
+    let raster = image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move plot.pixels }
+    let png = image.png_encode(raster) catch {
+        _ => fail Invalid { why: "Could not encode the PDF overlay." }
+    }
+    if png.len() > 1_179_648 {
+        fail Invalid { why: "Overlay exceeds 1.5 MiB inline. Filter the drawing or omit the preview image." }
+    }
+    std.enc.base64_str(png.view_of(), .Standard)
+}

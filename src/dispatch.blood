@@ -46,7 +46,14 @@ priv fn compiled(ops: std.json.Value, max_ops: u64) -> str {
 }
 
 priv fn preview_drawing(raw: str) -> str needs { std.sys.Fs } {
-    let output = skp.drawings.plan(raw)
+    let request = parse(raw)
+    let kind = string(request, "op")
+    let output = match kind {
+        "pdf_plan" => skp.pdfplan.plan(raw),
+        "place_assembly" => skp.assembly.plan(raw),
+        "layout_check" => raw.clone(),
+        _ => skp.drawings.plan(raw),
+    }
     let obj = parse(output)
     if obj.get_view("error").is_some() { return output }
     let ops = field(obj, "ops")
@@ -54,7 +61,12 @@ priv fn preview_drawing(raw: str) -> str needs { std.sys.Fs } {
         let error = skp.schema.validate((ops.at(i) ?? .Null).encode(), "apply")
         if !error.is_empty() { return problem("Drawing operation $i is invalid: $error") }
     }
-    output
+    if kind == "layout_check" {
+        return skp.layout.review(ops, field(request, "tolerance_mm").as_f64() ?? 25.0)
+    }
+    if kind == "place_assembly" || ops.len() == 0 { return output }
+    let layout = skp.layout.review(ops, 25.0)
+    extend_object(obj, "\"layout\":$layout")
 }
 
 priv fn file_request(op: std.json.Value) -> str needs { std.sys.Process, skp.offline.Sdk } {
@@ -109,6 +121,10 @@ priv fn dispatch(name: str, args: std.json.Value, req: Request) -> str
         "sketchup_edit" | "sketchup_session" => {
             let editing = name == "sketchup_edit"
             let action = string(args, if editing { "mode" } else { "action" })
+            let run = string(args, "test_run")
+            if !editing && (action == "rollback_test") != !run.is_empty() {
+                return problem("Provide test_run only for rollback_test, using the original named run.")
+            }
             if action == "list" { return skp.transport.sessions() }
             if action == "status" { return live(req, action, "") }
             if req.target.is_empty() { return problem("Specify the model session from status") }
@@ -117,10 +133,15 @@ priv fn dispatch(name: str, args: std.json.Value, req: Request) -> str
             let rev = field(args, "revision")
             if action != "preview" && rev.as_u64().is_none() { return problem("Provide the revision from status or preview") }
             if action == "undo" { return live(req, action, ",\"revision\":${rev.encode()}") }
+            if action == "rollback_test" {
+                return live(req, action, ",\"revision\":${rev.encode()},\"test_run\":${std.json.encode(run)}")
+            }
             let scope_name = field(args, "scope").as_str() ?? "one"
             let batch = compiled(field(args, "ops"), 512)
             if !batch.starts_with("[") { return batch }
-            live(req, action, ",\"revision\":${rev.encode()},\"scope\":${std.json.encode(scope_name)},\"ops\":$batch")
+            let wire = if run.is_empty() { action.clone() } else { "test_$action" }
+            let extra = if run.is_empty() { "" } else { ",\"test_run\":${std.json.encode(run)}" }
+            live(req, wire, ",\"revision\":${rev.encode()},\"scope\":${std.json.encode(scope_name)},\"ops\":$batch$extra")
         }
         _ => problem("Unknown tool"),
     }

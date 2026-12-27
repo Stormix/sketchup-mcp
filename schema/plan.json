@@ -1,0 +1,38 @@
+[
+  {
+    "op": "pdf_plan",
+    "description": "Inspect a local vector PDF page, or calibrate it using reference or scale_mm (mm per displayed point) to propose walls and empty openings. Coordinates are page points from the bottom left, Y up. Check the overlay, signed dimension errors and assumptions before applying.",
+    "action": "plan",
+    "properties": {
+      "file": {"type":"string","minLength":7,"maxLength":4096},
+      "page": {"type":"integer","minimum":1,"maximum":100000,"default":1},
+      "reference": {"type":"object","properties":{"a":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":10000000}},"b":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":10000000}},"distance_mm":{"type":"number","minimum":0.1,"maximum":100000000}},"required":["a","b","distance_mm"],"additionalProperties":false},
+      "scale_mm": {"type":"number","minimum":0.000001,"maximum":1000000},
+      "checks": {"type":"array","items":{"type":"object","properties":{"a":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":10000000}},"b":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":10000000}},"distance_mm":{"type":"number","minimum":0.1,"maximum":100000000}},"required":["a","b","distance_mm"],"additionalProperties":false},"minItems":1,"maxItems":64},
+      "tolerance_mm": {"type":"number","minimum":0,"maximum":10000,"default":5,"description":"Flag independent dimension residuals above this absolute error."},
+      "stroke_rgb": {"type":"integer","minimum":-1,"maximum":16777215,"description":"Packed RGB integer 0..16777215 or -1 for no paint."},
+      "fill_rgb": {"type":"integer","minimum":-1,"maximum":16777215,"description":"Packed RGB integer 0..16777215 or -1 for no paint."},
+      "min_width_pt": {"type":"number","minimum":0,"maximum":10000},
+      "max_width_pt": {"type":"number","minimum":0,"maximum":10000},
+      "min_thickness": {"type":"number","minimum":0.1,"maximum":100000000,"default":70},
+      "max_thickness": {"type":"number","minimum":0.1,"maximum":100000000,"default":400},
+      "min_length": {"type":"number","minimum":0.1,"maximum":100000000,"default":250},
+      "height": {"type":"number","minimum":1,"maximum":100000000,"default":2700},
+      "door_height": {"type":"number","minimum":1,"maximum":100000000,"default":2100},
+      "window_height": {"type":"number","minimum":1,"maximum":100000000,"default":1200},
+      "sill": {"type":"number","minimum":0,"maximum":100000000,"default":900},
+      "overlay": {"type":"boolean","default":true}
+    },
+    "required": ["file"]
+  },
+  {
+    "op": "layout_check",
+    "description": "Check proposed walls, profiles and floor perimeters for near misses or offsets in plan, without changing the model. tolerance_mm is the maximum search distance.",
+    "action": "plan",
+    "properties": {
+      "ops": {"type":"array","minItems":1,"maxItems":512,"items":{"type":"object","additionalProperties":true}},
+      "tolerance_mm": {"type":"number","minimum":0.0255,"maximum":1000,"default":25}
+    },
+    "required": ["ops"]
+  }
+]

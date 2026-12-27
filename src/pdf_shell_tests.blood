@@ -1,0 +1,38 @@
+namespace skp.pdfplan
+
+test "PDF shell calibrates, checks other dimensions and only plans empty cuts" {
+    let source = pdf_fixture("0.5 w 10 150 120 15 re 220 150 120 15 re 460 150 110 15 re S 220 150 m 220 100.2944 179.7056 60 130 60 c S 340 155 m 460 155 l 340 160 m 460 160 l S 1 0 0 RG 50 350 280 15 re S")
+    let raw = r#"{"op":"pdf_plan","file":"C:/synthetic.pdf","reference":{"a":[10,150],"b":[570,150],"distance_mm":5600},"checks":[{"a":[10,150],"b":[130,150],"distance_mm":1202},{"a":[340,150],"b":[460,150],"distance_mm":1180}],"stroke_rgb":0,"min_width_pt":0.4,"overlay":false}"#
+    assert skp.schema.validate(raw, "plan").is_empty()
+    let req = std.json.decode<Request>(raw)?
+    let result = shell(req, source.view_of())?
+    assert result.selected_segments + 4 == result.segments && result.sample_styles.len() == 2
+    assert result.wall_count == 1 && result.door_count == 1 && result.window_count == 1
+    assert result.scale_mm == .Some(10.0)
+    assert result.dimensions[0].error_mm == -2.0 && result.dimensions[0].within_tolerance
+    assert result.dimensions[1].error_mm == 20.0 && !result.dimensions[1].within_tolerance
+    let wall = std.json.encode(result.ops[0])
+    assert skp.schema.validate(wall, "apply").is_empty()
+    let meshes = std.json.Value.parse(skp.architecture.plan(wall))?
+    assert meshes.is_array() && meshes.len() == 1
+    assert result.ops[0].openings[1].sill == 900.0
+    assert result.ops[0].openings[0].width == 900.0
+    assert result.overlay_png.is_empty() && !result.assumptions.is_empty()
+}
+
+test "PDF inspection does not assume scale, silently accept conflicting references or read remote paths" {
+    let data = pdf_fixture("5 10 300 15 re S")
+    let req = std.json.decode<Request>(r#"{"op":"pdf_plan","file":"C:/synthetic.pdf","overlay":false}"#)?
+    let inspect = shell(req, data.view_of())?
+    assert inspect.ops.is_empty() && inspect.scale_mm.is_none()
+    req.scale_mm = .Some(10.0)
+    req.reference = .Some(Reference { a: [5.0,10.0], b: [305.0,10.0], distance_mm: 3000.0 })
+    assert (try shell(req, data.view_of())).is_err()
+    req.scale_mm = .None
+    req.reference = .Some(Reference { a: [5.0,10.0], b: [5.0,10.0], distance_mm: 3000.0 })
+    assert (try shell(req, data.view_of())).is_err()
+    provide { std.sys.MemFs } {
+        assert plan(r#"{"op":"pdf_plan","file":"//share/plan.pdf"}"#).contains("absolute local")
+        assert plan(r#"{"op":"pdf_plan","file":"C:/missing.pdf"}"#).contains("Could not read")
+    }
+}

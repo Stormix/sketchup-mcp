@@ -179,7 +179,7 @@ priv fn trace_path(mut preview: Preview, req: Request, path: Path, points: Vec<P
         length += d
     }
     if path.length_mm is .Some(expected) && (expected - length).abs() > 0.1 {
-        warn(mut preview, "Path ${path.id} measures $length mm but is labelled $expected mm. Check calibration.")
+        warn(mut preview, "Path ${path.id} measures $length mm but is labelled $expected mm. Error ${length - expected} mm.")
     }
     if path.kind == "curve" {
         curve(mut preview, points, path)?
@@ -268,7 +268,7 @@ priv fn interpret(mut preview: Preview, req: Request, origin: Point) fails { Inv
         }
         warn(mut preview, "Verify image calibration and traced dimensions against the source before applying.")
     } else if req.op == "interpret_plan" {
-        warn(mut preview, "Confirm interpreted dimensions and openings with the designer before applying.")
+        warn(mut preview, "Geometry comes from supplied paths and operations. No source drawing was read.")
     } else if req.op != "dimensioned_plan" {
         fail Invalid { why: "Unknown drawing operation" }
     }

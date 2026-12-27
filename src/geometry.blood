@@ -146,6 +146,13 @@ priv fn polygon(pts: Vec<Point>) -> Point fails { Invalid } {
     normal
 }
 
+pub fn polygon_issue(vertices: Vec<Vec<f64>>) -> str {
+    try {
+        let _ = polygon(points(vertices)?)?
+        ""
+    } catch { e => e.message }
+}
+
 priv fn metadata(c: std.json.Cursor) -> str fails { std.json.Bad } {
     let out = ""
     for key in ["id", "name", "tag", "material", "path"] {

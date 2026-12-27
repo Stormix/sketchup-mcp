@@ -130,3 +130,86 @@ test "reject crossed storey links, duplicate targets and unrelated panel replace
         assert plan(input).starts_with(r#"{"error":"#)
     }
 }
+
+test "hinge side and signed swing survive resizing a fitted door" {
+    let input = r#"{"op":"wall","id":"W","length":4000,"height":2800,"thickness":150,"openings":[{"kind":"door","id":"D","x":500,"width":900,"height":2100,"hand":"right","swing":-90,"definition_key":"leaf"}]}"#
+    assert skp.schema.validate(input, "apply").is_empty()
+    let items = commands(input)?
+    let door = items[1]
+    assert door.definition_key == "leaf"
+    let (_, volume) = check_solid(door.vertices, door.faces)
+    assert volume > 0.08 && volume < 0.09
+    for v in door.vertices {
+        assert v[0] >= 1354.99 && v[0] <= 1400.01 && v[1] <= 0.01
+    }
+    let edit = r#"{"op":"door","path":"1","panel_path":"2","opening_id":"D","x":500,"width":1000,"height":2100,"wall":"#
+    edit.push(std.json.encode(items[0].parameters))
+    edit.push("}")
+    let resized = commands(edit)?
+    assert resized[1].matrix.is_empty() && resized[1].definition_key == "leaf"
+    assert resized[0].parameters.openings[0].hand == "right"
+    assert resized[0].parameters.openings[0].swing == .Some(-90.0)
+    for v in resized[1].vertices { assert v[0] >= 1454.99 && v[0] <= 1500.01 && v[1] <= 0.01 }
+    let left = commands(input.replace("right", "left").replace("-90", "90"))?
+    for v in left[1].vertices { assert v[0] >= 499.99 && v[0] <= 545.01 && v[1] >= 149.99 }
+}
+
+test "mullions divide glazing without overlap and a resize retains sill and pane material" {
+    let input = r#"{"op":"wall","length":3600,"height":2700,"thickness":150,"openings":[{"kind":"window","id":"a","width":1300,"height":1000,"sill":800,"frame_width":40,"mullions":2,"glass_material":"Clear"}]}"#
+    assert skp.schema.validate(input, "apply").is_empty()
+    let first = commands(input)?
+    let edit = r#"{"op":"window","path":"1","panel_path":"2","opening_id":"a","width":1360,"height":1000,"wall":"#
+    edit.push(std.json.encode(first[0].parameters))
+    edit.push("}")
+    let changed = commands(edit)?
+    let panel = changed[1]
+    assert panel.parts.len() == 9
+    assert changed[0].parameters.openings[0].sill == 800.0
+    for i in 0..3 {
+        let pane = panel.parts[4 + 2*i]
+        assert pane.name == "Pane" && pane.material == "Clear"
+        assert pane.vertices[0][0] == 1160.0 + 440.0*i.to_f64()
+        assert pane.vertices[0][2] == 840.0
+        let (_, volume) = check_solid(pane.vertices, pane.faces)
+        assert volume == 0.006624
+        if i > 0 { assert panel.parts[3 + 2*i].name == "Mullion" }
+    }
+}
+
+test "a concave slab retains its footprint in either winding and regenerates at its original placement" {
+    let input = r#"{"op":"floor","thickness":150,"footprint":[[0,0],[4000,0],[4000,2000],[2000,2000],[2000,3000],[0,3000]],"origin":[15,20,30],"angle":90,"definition_key":"deck"}"#
+    assert skp.schema.validate(input, "apply").is_empty()
+    let items = commands(input)?
+    let floor = items[0]
+    assert floor.matrix[12] == 15.0 && floor.matrix[1] == 1.0 && floor.definition_key == "deck"
+    let (_, volume) = check_solid(floor.vertices, floor.faces)
+    assert volume == 1.5
+    let outline = floor.parameters.footprint.clone()
+    outline.reverse()
+    let edit = r#"{"op":"floor","thickness":200,"path":"3","footprint":"#
+    edit.push(std.json.encode(outline))
+    edit.push("}")
+    let revised = commands(edit)?
+    assert revised[0].matrix.is_empty() && revised[0].parameters.footprint.len() == 6
+    let (_, result) = check_solid(revised[0].vertices, revised[0].faces)
+    assert result == 2.0
+}
+
+test "mixed opening controls, collapsed panes and invalid slab boundaries are rejected" {
+    for hole in [
+        r#"{"width":400,"height":800,"kind":"door","mullions":1}"#,
+        r#"{"width":400,"height":800,"kind":"window","swing":50}"#,
+        r#"{"width":400,"height":800,"kind":"window","mullions":2,"frame_width":100}"#,
+        r#"{"width":400,"height":800,"kind":"door","swing":91}"#,
+    ] {
+        let input = "{\"op\":\"wall\",\"length\":2000,\"height\":2500,\"thickness\":120,\"openings\":[$hole]}"
+        assert plan(input).starts_with(r#"{"error":"#)
+    }
+    for input in [
+        r#"{"op":"floor","thickness":100,"footprint":[[0,0],[900,500],[0,500],[600,0]]}"#,
+        r#"{"op":"floor","thickness":100,"footprint":[[0,0],[900,0],[0,500],[0,0]]}"#,
+        r#"{"op":"floor","thickness":100,"width":900,"footprint":[[0,0],[900,0],[0,500]]}"#,
+    ] {
+        assert plan(input).starts_with(r#"{"error":"#)
+    }
+}

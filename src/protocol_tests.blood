@@ -1,7 +1,7 @@
 namespace skp
 
 test "Modern discovery, progress and structured errors share one MCP stream" {
-    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.1.0"), catalog()?)?
+    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.2.0"), catalog()?)?
     let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"progressToken":7}"#
     let _ = m.feed("{\"jsonrpc\":\"2.0\",\"method\":\"server/discover\",\"id\":1,\"params\":{$meta}}")
     let discovery = m.take_outbound()
@@ -23,7 +23,7 @@ test "Modern discovery, progress and structured errors share one MCP stream" {
 }
 
 test "2025 initialization, in-flight cancellation and duplicate result suppression" {
-    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.1.0"), catalog()?)?
+    let m = mcp.Session.new(mcp.Session.Config.new("sketchup-mcp", "0.2.0"), catalog()?)?
     let _ = m.feed(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tester","version":"1"}}}"#)
     let reply = m.take_outbound()
     assert reply.len() == 1

@@ -51,6 +51,10 @@ module SketchupMCP
       previous = parameters_for(instance)
       incoming = op.fetch('parameters')
       raise 'target kind does not match the requested edit' unless incoming.fetch('kind') == previous.fetch('kind')
+      if %w[door window].include?(incoming['kind']) && instance.definition.instances.size > 1
+        raise 'use scope one to edit a fitted panel without changing other walls'
+      end
+
       %w[id wall_id opening_id].each do |key|
         old = previous[key]
         next if old.to_s.empty? || incoming[key].to_s.empty?

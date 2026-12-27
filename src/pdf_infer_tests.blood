@@ -1,0 +1,141 @@
+namespace skp.pdfplan
+
+priv fn ink_line(x: f64, y: f64, end_x: f64, end_y: f64) -> Segment {
+    Segment { a: P { x, y }, b: P { x: end_x, y: end_y } }
+}
+
+priv fn ink_pier(mut lines: Vec<Segment>, x: f64, end: f64) {
+    lines.push(ink_line(x, 0.0, end, 0.0))
+    lines.push(ink_line(end, 0.0, end, 150.0))
+    lines.push(ink_line(end, 150.0, x, 150.0))
+    lines.push(ink_line(x, 150.0, x, 0.0))
+}
+
+test "PDF matching preserves sloping wall faces despite reversed and duplicate strokes" {
+    let lines: Vec<Segment> = [
+        ink_line(7910.0, 1920.0, 5510.0, 120.0),
+        ink_line(5600.0, 0.0, 8000.0, 1800.0),
+        ink_line(8000.0, 1800.0, 5600.0, 0.0),
+        ink_line(0.0, 250.0, 600.0, 300.0),
+        ink_line(0.0, 0.0, 600.0, 0.0),
+    ]
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 1
+    let wall = walls[0]
+    assert distance(wall.a, P { x: 5600.0, y: 0.0 }) < 0.001
+    assert distance(wall.b, P { x: 8000.0, y: 1800.0 }) < 0.001
+    assert (wall.thickness - 150.0).abs() < 0.001
+}
+
+test "PDF swing and glazing clues keep the short pier between two openings" {
+    let lines: Vec<Segment> = []
+    ink_pier(mut lines, 0.0, 1200.0)
+    ink_pier(mut lines, 2100.0, 2220.0)
+    ink_pier(mut lines, 3420.0, 5600.0)
+    lines.push(Segment {
+        a: P { x: 1200.0, y: -900.0 }, b: P { x: 2100.0, y: 0.0 },
+        c1: P { x: 1697.056, y: -900.0 }, c2: P { x: 2100.0, y: -497.056 }, cubic: true
+    })
+    // The band is itself wide enough to accidentally match as a fourth wall.
+    lines.push(ink_line(2220.0, 25.0, 3420.0, 25.0))
+    lines.push(ink_line(3420.0, 125.0, 2220.0, 125.0))
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 1
+    let wall = walls[0]
+    assert wall.a.x == 0.0 && wall.b.x == 5600.0 && wall.thickness == 150.0
+    assert wall.gaps.len() == 2
+    let door = wall.gaps[0]
+    let window = wall.gaps[1]
+    assert door.kind == "door" && door.x == 1200.0 && door.width == 900.0
+    assert window.kind == "window" && window.x == 2220.0 && window.width == 1200.0
+}
+
+test "PDF matching leaves unmarked gaps open and ignores repeated ink and detached symbols" {
+    let lines: Vec<Segment> = []
+    ink_pier(mut lines, 10.0, 1210.0)
+    ink_pier(mut lines, 2110.0, 3310.0)
+    ink_pier(mut lines, 4100.0, 4280.0)
+    lines.push(ink_line(1210.0, 70.0, 2110.0, 70.0))
+    lines.push(ink_line(2110.0, 70.0, 1210.0, 70.0))
+    lines.push(Segment {
+        a: P { x: 2110.0, y: 0.0 }, b: P { x: 1210.0, y: 900.0 },
+        c1: P { x: 1800.0, y: 300.0 }, c2: P { x: 1500.0, y: 600.0 }, cubic: true
+    })
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 2 && !warnings.is_empty()
+    assert walls[0].gaps.is_empty() && walls[1].gaps.is_empty()
+}
+
+test "PDF vertical walls extend left of their baseline and honor caller thickness bounds" {
+    let lines: Vec<Segment> = [ink_line(0.0, 0.0, 0.0, 2200.0), ink_line(150.0, 2200.0, 150.0, 0.0)]
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 1
+    assert walls[0].a.x == 150.0 && walls[0].a.y == 0.0 && walls[0].b.y == 2200.0
+    assert infer(lines, 160.0, 200.0, 250.0, mut warnings)?.is_empty()
+    assert (try infer(lines, 400.0, 70.0, 250.0, mut warnings)).is_err()
+}
+
+test "PDF overprinting and small symbols cannot multiply a rounded diagonal wall" {
+    let lines: Vec<Segment> = []
+    for i in 0..1800 {
+        lines.push(ink_line(0.0, 0.0, 1000.0, 1000.1))
+        lines.push(ink_line(900.0, 1100.0, -100.0, 100.0))
+        lines.push(ink_line(i.to_f64(), 50.0, i.to_f64(), 80.0))
+    }
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 1
+    assert (walls[0].thickness - 141.42).abs() < 0.1
+}
+
+priv fn ink_box(mut lines: Vec<Segment>, x: f64, y: f64, end_x: f64, end_y: f64) {
+    lines.push(ink_line(x, y, end_x, y))
+    lines.push(ink_line(end_x, y, end_x, end_y))
+    lines.push(ink_line(end_x, end_y, x, end_y))
+    lines.push(ink_line(x, end_y, x, y))
+}
+
+priv fn plan_area(walls: Vec<Wall>) -> f64 {
+    let area = 0.0
+    for wall in walls { area += distance(wall.a, wall.b) * wall.thickness }
+    area
+}
+
+test "PDF walls of a closed room fill each corner once and keep opening positions" {
+    let lines: Vec<Segment> = []
+    ink_box(mut lines, 0.0, 0.0, 4000.0, 3000.0)
+    ink_box(mut lines, 150.0, 150.0, 3850.0, 2850.0)
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 4 && warnings.is_empty()
+    assert (plan_area(walls) - (4000.0 * 3000.0 - 3700.0 * 2700.0)).abs() < 0.01
+
+    let open: Vec<Segment> = [
+        ink_line(0.0, 0.0, 1200.0, 0.0), ink_line(150.0, 150.0, 1200.0, 150.0),
+        ink_line(2100.0, 0.0, 4000.0, 0.0), ink_line(2100.0, 150.0, 4000.0, 150.0),
+        ink_line(0.0, 0.0, 0.0, 3000.0), ink_line(150.0, 150.0, 150.0, 3000.0),
+        Segment {
+            a: P { x: 1200.0, y: -900.0 }, b: P { x: 2100.0, y: 0.0 },
+            c1: P { x: 1697.056, y: -900.0 }, c2: P { x: 2100.0, y: -497.056 }, cubic: true
+        },
+    ]
+    let joined = infer(open, 70.0, 400.0, 250.0, mut warnings)?
+    assert joined.len() == 2
+    assert joined[0].a.x == 0.0 && joined[0].gaps.len() == 1 && joined[0].gaps[0].x == 1200.0
+}
+
+test "PDF partition fills its junction with one outer wall" {
+    let lines: Vec<Segment> = [
+        ink_line(0.0, 0.0, 4000.0, 0.0),
+        ink_line(0.0, 150.0, 1900.0, 150.0), ink_line(2000.0, 150.0, 4000.0, 150.0),
+        ink_line(1900.0, 150.0, 1900.0, 2500.0), ink_line(2000.0, 150.0, 2000.0, 2500.0),
+    ]
+    let warnings: Vec<str> = []
+    let walls = infer(lines, 70.0, 400.0, 250.0, mut warnings)?
+    assert walls.len() == 3
+    assert (plan_area(walls) - (4000.0 * 150.0 + 100.0 * 2350.0)).abs() < 0.01
+}

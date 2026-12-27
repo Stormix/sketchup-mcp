@@ -1,0 +1,232 @@
+namespace skp.pdfplan
+
+priv struct PdfReader {
+    priv doc: pdf.Doc
+    priv sheet: Sheet
+    priv remaining: u64 = 33_554_432
+    priv lookups: u64 = 8_388_608
+    priv calls: u64 = 0
+    priv paths: u64 = 0
+    priv edges: u64 = 0
+}
+
+@derive(Copy)
+priv struct PdfMatrix {
+    priv a: f64 = 1.0
+    priv b: f64 = 0.0
+    priv c: f64 = 0.0
+    priv d: f64 = 1.0
+    priv e: f64 = 0.0
+    priv f: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct PdfBox {
+    priv left: f64
+    priv bottom: f64
+    priv right: f64
+    priv top: f64
+}
+
+priv struct PdfState {
+    priv matrix: PdfMatrix
+    priv clip: PdfBox
+    priv width: f64 = 1.0
+    priv stroke: i64 = 0
+    priv fill: i64 = 0
+}
+
+priv fn pdf_warning(mut reader: PdfReader, text: str) {
+    if !reader.sheet.warnings.contains(text) { reader.sheet.warnings.push(text.clone()) }
+}
+
+priv fn pdf_transform(m: PdfMatrix, x: f64, y: f64) -> P fails { pdf.Error } {
+    let p = P { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f }
+    if !(p.x.abs() <= 1.0e9 && p.y.abs() <= 1.0e9) {
+        fail .LimitExceeded { what: "vector coordinates" }
+    }
+    p
+}
+
+priv fn pdf_concat(m: PdfMatrix, n: Vec<f64>) -> PdfMatrix fails { pdf.Error } {
+    let offset = pdf_transform(m, n[4], n[5])?
+    let out = PdfMatrix {
+        a: m.a * n[0] + m.c * n[1], b: m.b * n[0] + m.d * n[1],
+        c: m.a * n[2] + m.c * n[3], d: m.b * n[2] + m.d * n[3],
+        e: offset.x, f: offset.y
+    }
+    if !(out.a.abs() <= 1.0e9 && out.b.abs() <= 1.0e9 && out.c.abs() <= 1.0e9 && out.d.abs() <= 1.0e9) {
+        fail .LimitExceeded { what: "vector transformation scale" }
+    }
+    out
+}
+
+priv fn pdf_bounds(a: P, b: P) -> PdfBox {
+    PdfBox { left: a.x.min(b.x), bottom: a.y.min(b.y), right: a.x.max(b.x), top: a.y.max(b.y) }
+}
+
+priv fn pdf_intersect(a: PdfBox, b: PdfBox) -> PdfBox {
+    PdfBox { left: a.left.max(b.left), bottom: a.bottom.max(b.bottom), right: a.right.min(b.right), top: a.top.min(b.top) }
+}
+
+priv fn pdf_expand(mut box: PdfBox, p: P) {
+    box.left = box.left.min(p.x)
+    box.right = box.right.max(p.x)
+    box.bottom = box.bottom.min(p.y)
+    box.top = box.top.max(p.y)
+}
+
+priv fn pdf_lookup(data: [u8], mut reader: PdfReader, dict: pdf.ObjId, key: [u8]) -> Option<pdf.ObjId> fails { pdf.Error } {
+    if pdf.arena_get(reader.doc.arena, dict) is .Dict { len, .. } {
+        if len.to_u64() > reader.lookups { fail .LimitExceeded { what: "resource dictionary lookups" } }
+        reader.lookups -= len.to_u64()
+    }
+    let id = pdf.dict_get(data, reader.doc.arena, reader.doc.objstm_pool.view_of(), dict, key)
+    if id is .Some(entry) {
+        let value = pdf.resolve_obj(data, mut reader.doc, entry)?
+        if !(pdf.arena_get(reader.doc.arena, value) is .Null) { return .Some(value) }
+    }
+    .None
+}
+
+priv fn pdf_number(data: [u8], doc: pdf.Doc, id: pdf.ObjId) -> f64 fails { pdf.Error } {
+    match pdf.arena_get(doc.arena, id) {
+        .Int(v) => v.to_f64(),
+        .Real(span) => {
+            if span.len > 64 { fail .LimitExceeded { what: "PDF number length" } }
+            let raw = pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), span)
+            std.num.parse_f64(raw) catch { _ => fail .Syntax { at: span.start, msg: "invalid real number" } }
+        },
+        _ => fail .Unsupported { what: "expected a numeric PDF property" },
+    }
+}
+
+priv fn pdf_array(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, size: u64) -> Vec<f64> fails { pdf.Error } {
+    let array = pdf.resolve_obj(data, mut doc, id)?
+    let .Array { start, len } = pdf.arena_get(doc.arena, array) else {
+        fail .Unsupported { what: "expected an array of $size numbers" }
+    }
+    if len.to_u64() != size { fail .Unsupported { what: "expected $size array entries" } }
+    let values: Vec<f64> = []
+    for i in 0..size {
+        let item = doc.arena.items()[start.to_u64() + i]
+        let value = pdf.resolve_obj(data, mut doc, item)?
+        values.push(pdf_number(data, doc, value)?)
+    }
+    values
+}
+
+priv fn pdf_box(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId, m: PdfMatrix) -> PdfBox fails { pdf.Error } {
+    let v = pdf_array(data, mut doc, id, 4)?
+    let out = pdf_bounds(pdf_transform(m, v[0], v[1])?, pdf_transform(m, v[2], v[3])?)
+    pdf_expand(mut out, pdf_transform(m, v[0], v[3])?)
+    pdf_expand(mut out, pdf_transform(m, v[2], v[1])?)
+    out
+}
+
+priv fn pdf_stream(data: [u8], mut reader: PdfReader, id: pdf.ObjId) -> Vec<u8> fails { pdf.Error } {
+    let .Stream { dict, data_src: .Main, data_start, data_len } = pdf.arena_get(reader.doc.arena, id) else {
+        fail .Unsupported { what: "expected a page or form stream" }
+    }
+    let raw = data[data_start..(data_start + data_len)]
+    let content = pdf.decode_stream_with_dict(data, reader.doc.arena, reader.doc.objstm_pool.view_of(), dict, raw, reader.remaining)?
+    reader.remaining -= content.len()
+    content
+}
+
+priv fn pdf_page_content(data: [u8], mut reader: PdfReader, id: pdf.ObjId) -> Vec<u8> fails { pdf.Error } {
+    let .Array { start, len } = pdf.arena_get(reader.doc.arena, id) else {
+        return pdf_stream(data, mut reader, id)?
+    }
+    if len > 4096 { fail .LimitExceeded { what: "page content streams" } }
+    let combined = std.bytes.Bytes.new()
+    for i in 0..len.to_u64() {
+        let item = reader.doc.arena.items()[start.to_u64() + i]
+        let stream = pdf.resolve_obj(data, mut reader.doc, item)?
+        let content = pdf_stream(data, mut reader, stream)?
+        combined.push_bytes(content.view_of())
+        combined.push_byte('\n')
+    }
+    combined.into_vec()
+}
+
+priv fn pdf_resource(data: [u8], mut reader: PdfReader, resources: Option<pdf.ObjId>, group: str, name: [u8]) -> Option<pdf.ObjId> fails { pdf.Error } {
+    let .Some(id) = resources else { return .None }
+    let dict = pdf.resolve_obj(data, mut reader.doc, id)?
+    let .Some(table) = pdf_lookup(data, mut reader, dict, group)? else { return .None }
+    pdf_lookup(data, mut reader, table, name)?
+}
+
+priv fn pdf_form(data: [u8], mut reader: PdfReader, resources: Option<pdf.ObjId>, state: PdfState, name: [u8], depth: u64) fails { pdf.Error } {
+    reader.calls += 1
+    if depth >= 12 || reader.calls > 4096 { fail .LimitExceeded { what: "nested or repeated XObjects" } }
+    let .Some(id) = pdf_resource(data, mut reader, resources, "XObject", name)? else {
+        fail .Unsupported { what: "missing XObject resource" }
+    }
+    let .Stream { dict, .. } = pdf.arena_get(reader.doc.arena, id) else { fail .Unsupported { what: "invalid XObject" } }
+    let .Some(kind) = pdf_lookup(data, mut reader, dict, "Subtype")? else { fail .Unsupported { what: "missing XObject subtype" } }
+    if !pdf.obj_is_name(data, reader.doc.arena, reader.doc.objstm_pool.view_of(), kind, "Form") {
+        pdf_warning(mut reader, "Skipped embedded images or non-vector XObjects. Verify that all walls are present.")
+        return
+    }
+    let nested = state.clone()
+    if pdf_lookup(data, mut reader, dict, "Matrix")? is .Some(matrix) {
+        nested.matrix = pdf_concat(state.matrix, pdf_array(data, mut reader.doc, matrix, 6)?)?
+    }
+    if pdf_lookup(data, mut reader, dict, "BBox")? is .Some(bounds) {
+        let box = pdf_box(data, mut reader.doc, bounds, nested.matrix)?
+        nested.clip = pdf_intersect(state.clip, box)
+        if nested.matrix.a * nested.matrix.c != 0.0 || nested.matrix.b * nested.matrix.d != 0.0 {
+            pdf_warning(mut reader, "Rotated form clipping uses its enclosing rectangle.")
+        }
+    }
+    let local = pdf_lookup(data, mut reader, dict, "Resources")?
+    let scope = if local.is_some() { local } else { resources }
+    let content = pdf_stream(data, mut reader, id)?
+    pdf_paint(data, mut reader, content.view_of(), scope, nested, depth + 1)?
+}
+
+priv fn pdf_page(data: [u8], page: u64) -> Sheet fails { pdf.Error } {
+    let doc = pdf.parse_doc(data)?
+    let pages = pdf.collect_pages(data, mut doc)?
+    if page == 0 || page > pages.len() { fail .InvalidPageRange { msg: "select a page between 1 and ${pages.len()}" } }
+    let info = pages[page - 1]
+    let dict = pdf.get_obj(data, mut doc, info.obj_num)?
+    let .Some(media) = info.inh_mediabox else { fail .InvalidPageTree { msg: "missing MediaBox" } }
+    let bounds = pdf_box(data, mut doc, media, PdfMatrix {})?
+    if info.inh_cropbox is .Some(crop) {
+        bounds = pdf_intersect(bounds, pdf_box(data, mut doc, crop, PdfMatrix {})?)
+    }
+    let reader = PdfReader { doc, sheet: Sheet { width: 0.0, height: 0.0, pages: pages.len() } }
+    let unit = if pdf_lookup(data, mut reader, dict, "UserUnit")? is .Some(id) {
+        pdf_number(data, reader.doc, id)?
+    } else { 1.0 }
+    let width = (bounds.right - bounds.left) * unit
+    let height = (bounds.top - bounds.bottom) * unit
+    if !(unit > 0.0 && unit <= 75_000.0 && width > 0.0 && height > 0.0 && width <= 1.0e9 && height <= 1.0e9) {
+        fail .InvalidPageTree { msg: "invalid page dimensions or UserUnit" }
+    }
+    // PDF Rotate is clockwise. Keep a bottom-left origin after the crop and rotation.
+    let angle = (((info.inh_rotate ?? 0) % 360) + 360) % 360
+    let m = match angle {
+        0 => PdfMatrix { a: unit, d: unit, e: -bounds.left * unit, f: -bounds.bottom * unit },
+        90 => PdfMatrix { a: 0.0, b: -unit, c: unit, d: 0.0, e: -bounds.bottom * unit, f: bounds.right * unit },
+        180 => PdfMatrix { a: -unit, d: -unit, e: bounds.right * unit, f: bounds.top * unit },
+        270 => PdfMatrix { a: 0.0, b: unit, c: -unit, d: 0.0, e: bounds.top * unit, f: -bounds.left * unit },
+        _ => fail .Unsupported { what: "page rotation must be a multiple of 90 degrees" },
+    }
+    reader.sheet.width = if angle % 180 == 0 { width } else { height }
+    reader.sheet.height = if angle % 180 == 0 { height } else { width }
+    let clip = PdfBox { left: 0.0, bottom: 0.0, right: reader.sheet.width, top: reader.sheet.height }
+    let .Some(contents) = pdf_lookup(data, mut reader, dict, "Contents")? else {
+        fail .Unsupported { what: "selected page has no content" }
+    }
+    let content = pdf_page_content(data, mut reader, contents)?
+    pdf_paint(data, mut reader, content.view_of(), info.inh_resources, PdfState { matrix: m, clip }, 0)?
+    if reader.sheet.lines.is_empty() { fail .Unsupported { what: "no visible vector paths on this page. For scans, supply a calibrated image trace." } }
+    reader.sheet
+}
+
+priv fn extract(data: [u8], page: u64) -> Sheet fails { Invalid } {
+    pdf_page(data, page) catch { e => fail Invalid { why: "PDF page $page: ${pdf.format_pdf_error(e)}" } }
+}

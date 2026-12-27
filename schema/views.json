@@ -10,6 +10,16 @@
     "required": ["kind"]
   },
   {
+    "op": "camera_visibility", "action": "query",
+    "description": "Trace one ray from eye to target in world mm without moving the camera. Omitted endpoints use the active camera. Reports blocked, the first visible geometry hit, its distance and persistent path when available. Hits within tolerance_mm of the target or beyond it do not block. Glass can register a hit. This does not check the whole frame.",
+    "properties": {
+      "eye": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000000,"maximum":100000000}},
+      "target": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000000,"maximum":100000000}},
+      "tolerance_mm": {"type":"number","minimum":0,"default":1,"description":"Must be smaller than the eye-to-target distance."}
+    },
+    "required": []
+  },
+  {
     "op": "material", "action": "apply",
     "description": "Create or update a material by name. Use RGB bytes, opacity alpha, PBR factors and absolute local texture paths. Texture width and height in mm.",
     "properties": {

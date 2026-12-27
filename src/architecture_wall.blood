@@ -13,6 +13,19 @@ priv fn prepare_openings(mut p: Parameters) fails { Invalid } {
         if hole.kind != "door" && hole.kind != "window" && hole.kind != "opening" {
             fail Invalid { error: "Opening kind must be opening, door or window" }
         }
+        if hole.kind != "door" && (!hole.hand.is_empty() || hole.swing.is_some()) {
+            fail Invalid { error: "Only doors have a hand and swing" }
+        }
+        if (!hole.hand.is_empty() && hole.hand != "left" && hole.hand != "right") ||
+            (hole.swing ?? 0.0).abs() > 90.0 {
+            fail Invalid { error: "Use left or right hand and a door swing between -90 and 90 degrees" }
+        }
+        if hole.kind != "window" && (hole.frame_width.is_some() || hole.mullions.is_some() || !hole.glass_material.is_empty()) {
+            fail Invalid { error: "Only windows have frame_width, mullions and glass_material" }
+        }
+        if hole.kind == "opening" && !hole.definition_key.is_empty() {
+            fail Invalid { error: "An empty opening has no panel definition" }
+        }
         let w = dimension(hole.width, "opening width")?
         let rise = dimension(hole.height, "opening height")?
         if hole.x == -1.0 { hole.x = (l - w) * 0.5 }
@@ -21,6 +34,14 @@ priv fn prepare_openings(mut p: Parameters) fails { Invalid } {
         }
         if hole.kind != "opening" && (w < 10.0 || rise < 10.0 || t < 1.0) {
             fail Invalid { error: "A fitted panel needs 10 mm width and height and 1 mm wall thickness" }
+        }
+        if hole.kind == "window" {
+            let frame = frame_width(hole)
+            let count = hole.mullions ?? 0
+            if count > 16 || frame < 0.1 || rise - 2.0*frame < 0.1 ||
+                w - (2.0+count.to_f64())*frame < 0.1*(1.0+count.to_f64()) {
+                fail Invalid { error: "Allow 0 to 16 mullions and at least 0.1 mm per frame member and pane" }
+            }
         }
         area -= w * rise
     }
@@ -39,8 +60,35 @@ priv fn prepare_openings(mut p: Parameters) fails { Invalid } {
     p.volume_m3 = .Some(area * t / 1_000_000_000.0)
 }
 
+priv fn frame_width(hole: Aperture) -> f64 {
+    hole.frame_width ?? (0.05 * hole.width.min(hole.height))
+}
+
+priv fn leaf(hole: Aperture, thickness: f64, depth: f64) -> Mesh {
+    let angle = hole.swing ?? 0.0
+    if angle == 0.0 {
+        return block("Door leaf", hole.x, (thickness-depth)*0.5, hole.sill, hole.width, depth, hole.height)
+    }
+    let right = hole.hand == "right"
+    let hinge_x = if right { hole.x + hole.width } else { hole.x }
+    let hinge_y = if angle > 0.0 { thickness } else { 0.0 }
+    let (s, c) = std.f64.sin_cos((if right { -angle } else { angle }) * std.f64.PI / 180.0)
+    // Keep the outside corner clear of the opposite jamb throughout the swing.
+    let span = (hole.width*hole.width - depth*depth).sqrt()
+    let left = if right { -span } else { 0.0 }
+    let front = if angle > 0.0 { -depth } else { 0.0 }
+    let m = block("Door leaf", left, front, hole.sill, span, depth, hole.height)
+    for v in mut m.vertices {
+        let x = hinge_x + c*v[0] - s*v[1]
+        let y = hinge_y + s*v[0] + c*v[1]
+        v = [x, y, v[2]]
+    }
+    m
+}
+
 priv fn panel(mut batch: Batch, wall_params: Parameters, hole: Aperture, reposition: bool) fails { Invalid } {
     let depth = wall_params.thickness * 0.3
+    if hole.kind == "door" && (hole.swing ?? 0.0) != 0.0 { depth = depth.min(hole.width * 0.2) }
     let y = (wall_params.thickness - depth) * 0.5
     let w = hole.width
     let h = hole.height
@@ -58,21 +106,29 @@ priv fn panel(mut batch: Batch, wall_params: Parameters, hole: Aperture, reposit
     }
     let cmd = Command {
         id: move id, path: hole.panel_path.clone(), material: hole.material.clone(),
-        parameters: move p,
+        parameters: move p, definition_key: hole.definition_key.clone(),
         matrix: if reposition || hole.panel_path.is_empty() { matrix(wall_params.origin, wall_params.angle)? } else { [] },
     }
     if hole.kind == "door" {
-        mesh(mut cmd, block("Door leaf", x, y, z, w, depth, h))
+        mesh(mut cmd, leaf(hole, wall_params.thickness, depth))
     } else {
-        let t = if w < h { w * 0.05 } else { h * 0.05 }
+        let t = frame_width(hole)
+        let count = hole.mullions ?? 0
+        let pane_width = (w-(2.0+count.to_f64())*t)/(1.0+count.to_f64())
         cmd.op = "assembly"
         cmd.parts = [
             block("Left jamb", x, y, z, t, depth, h),
             block("Right jamb", x+w-t, y, z, t, depth, h),
             block("Sill", x+t, y, z, w-2.0*t, depth, t),
             block("Head", x+t, y, z+h-t, w-2.0*t, depth, t),
-            block("Pane", x+t, y+0.3*depth, z+t, w-2.0*t, 0.4*depth, h-2.0*t),
         ]
+        for i in 0..=count {
+            let start = x+t + i.to_f64()*(pane_width+t)
+            if i > 0 { cmd.parts.push(block("Mullion", start-t, y, z+t, t, depth, h-2.0*t)) }
+            let pane = block("Pane", start, y+0.3*depth, z+t, pane_width, 0.4*depth, h-2.0*t)
+            pane.material = hole.glass_material.clone()
+            cmd.parts.push(move pane)
+        }
     }
     emit(mut batch, cmd)?
 }
@@ -114,7 +170,9 @@ priv fn edit_opening(mut batch: Batch, req: Request) fails { Invalid } {
     let existing = false
     let replacement = Aperture {
         id: req.opening_id.clone(), kind: req.op.clone(), width: req.width, height: req.height ?? 0.0,
-        x: req.x, sill: req.sill, panel_path: req.panel_path.clone(), material: req.material.clone(),
+        x: req.x, sill: req.sill ?? 0.0, panel_path: req.panel_path.clone(), material: req.material.clone(),
+        hand: req.hand.clone(), swing: req.swing, frame_width: req.frame_width, mullions: req.mullions,
+        glass_material: req.glass_material.clone(), definition_key: req.definition_key.clone(),
     }
     for hole in mut p.openings {
         if hole.id == req.opening_id {
@@ -125,6 +183,13 @@ priv fn edit_opening(mut batch: Batch, req: Request) fails { Invalid } {
                 fail Invalid { error: "Updating an existing door or window requires panel_path" }
             }
             if replacement.material.is_empty() { replacement.material = hole.material.clone() }
+            if req.sill.is_none() { replacement.sill = hole.sill }
+            if replacement.hand.is_empty() { replacement.hand = hole.hand.clone() }
+            if replacement.swing.is_none() { replacement.swing = hole.swing }
+            if replacement.frame_width.is_none() { replacement.frame_width = hole.frame_width }
+            if replacement.mullions.is_none() { replacement.mullions = hole.mullions }
+            if replacement.glass_material.is_empty() { replacement.glass_material = hole.glass_material.clone() }
+            if replacement.definition_key.is_empty() { replacement.definition_key = hole.definition_key.clone() }
             hole = replacement.clone()
             existing = true
         }

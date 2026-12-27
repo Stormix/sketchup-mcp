@@ -1,0 +1,245 @@
+namespace skp.pdfplan
+
+@derive(std.Json)
+priv struct Reference {
+    priv a: Vec<f64>
+    priv b: Vec<f64>
+    priv distance_mm: f64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Request {
+    priv op: str
+    priv file: str
+    priv page: u64 = 1
+    priv reference: Option<Reference>
+    priv scale_mm: Option<f64>
+    priv checks: Vec<Reference> = []
+    priv tolerance_mm: f64 = 5.0
+    priv stroke_rgb: Option<i64>
+    priv fill_rgb: Option<i64>
+    priv min_width_pt: f64 = 0.0
+    priv max_width_pt: f64 = 1.0e12
+    priv min_thickness: f64 = 70.0
+    priv max_thickness: f64 = 400.0
+    priv min_length: f64 = 250.0
+    priv height: Option<f64>
+    priv door_height: Option<f64>
+    priv window_height: Option<f64>
+    priv sill: Option<f64>
+    priv overlay: bool = true
+}
+
+@derive(std.Json, Copy)
+priv struct Residual {
+    priv expected_mm: f64
+    priv measured_mm: f64
+    priv error_mm: f64
+    priv within_tolerance: bool
+}
+
+@derive(std.Json)
+priv struct Cut {
+    priv id: str
+    priv x: f64
+    priv width: f64
+    priv height: f64
+    priv sill: f64
+}
+
+@derive(std.Json)
+priv struct Proposed {
+    priv op: str = "wall"
+    priv id: str
+    priv start: Vec<f64>
+    @std.Json(rename: "end")
+    priv finish: Vec<f64>
+    priv thickness: f64
+    priv height: f64
+    priv openings: Vec<Cut> = []
+}
+
+@derive(std.Json, Copy)
+priv struct Style {
+    priv stroke_rgb: i64
+    priv fill_rgb: i64
+    priv width_pt: f64
+}
+
+@derive(std.Json)
+priv struct Proposal {
+    priv page: u64
+    priv pages: u64
+    priv page_size_pt: Vec<f64>
+    priv coordinates: str = "Displayed PDF points, bottom left origin, Y up."
+    priv segments: u64
+    priv selected_segments: u64 = 0
+    priv sample_styles: Vec<Style> = []
+    priv scale_mm: Option<f64>
+    priv tolerance_mm: f64
+    priv dimensions: Vec<Residual> = []
+    priv uncertainties: Vec<str> = []
+    priv assumptions: Vec<str> = []
+    priv wall_count: u64 = 0
+    priv door_count: u64 = 0
+    priv window_count: u64 = 0
+    priv wall_lengths_mm: Vec<f64> = []
+    priv ops: Vec<Proposed> = []
+    @std.Json(omit_empty: true)
+    priv legend: str = ""
+    @std.Json(omit_empty: true)
+    priv overlay_png: str = ""
+}
+
+priv fn reference_length(refline: Reference, sheet: Sheet) -> f64 fails { Invalid } {
+    let a = refline.a
+    let b = refline.b
+    if a.len() != 2 || b.len() != 2 || refline.distance_mm <= 0.0 ||
+        a[0] < 0.0 || b[0] < 0.0 || a[1] < 0.0 || b[1] < 0.0 ||
+        a[0] > sheet.width || b[0] > sheet.width || a[1] > sheet.height || b[1] > sheet.height {
+        fail Invalid { why: "Each reference needs two XY points on the displayed page and a positive distance_mm." }
+    }
+    let length = std.f64.hypot(a[0] - b[0], a[1] - b[1])
+    if length <= 0.0 { fail Invalid { why: "Reference endpoints must be distinct." } }
+    length
+}
+
+priv fn calibration(req: Request, sheet: Sheet, mut out: Proposal) -> f64 fails { Invalid } {
+    let scale = req.scale_mm ?? 0.0
+    if req.reference is .Some(r) {
+        if req.scale_mm.is_some() { fail Invalid { why: "Supply either reference or scale_mm." } }
+        scale = r.distance_mm / reference_length(r, sheet)?
+    }
+    if scale == 0.0 && req.reference.is_none() && req.scale_mm.is_none() {
+        if !req.checks.is_empty() { fail Invalid { why: "Independent checks need a reference or scale_mm first." } }
+        out.uncertainties.push("Page inspection only. Supply reference or scale_mm for a shell proposal.")
+        return 0.0
+    }
+    if !(scale >= 0.000001 && scale <= 1000000.0 && sheet.width.max(sheet.height) * scale <= 100000000.0) {
+        fail Invalid { why: "Calibration places the page outside the supported range. Check units." }
+    }
+    out.scale_mm = .Some(scale)
+    for check in req.checks {
+        let measured = reference_length(check, sheet)? * scale
+        let error = measured - check.distance_mm
+        let within = error.abs() <= req.tolerance_mm
+        out.dimensions.push(Residual {
+            measured_mm: measured, expected_mm: check.distance_mm, error_mm: error, within_tolerance: within
+        })
+        if !within {
+            let index = out.dimensions.len()
+            out.uncertainties.push("Dimension check $index differs by $error mm. Verify scale before applying.")
+        }
+    }
+    scale
+}
+
+priv fn calibrated(p: P, scale: f64) -> P {
+    P { x: p.x * scale, y: p.y * scale }
+}
+
+priv fn filtered(req: Request, sheet: Sheet, scale: f64, mut out: Proposal) -> Vec<Segment> fails { Invalid } {
+    if req.min_width_pt > req.max_width_pt { fail Invalid { why: "min_width_pt exceeds max_width_pt." } }
+    let result: Vec<Segment> = []
+    for line in sheet.lines {
+        if out.sample_styles.len() < 24 {
+            let found = for style in out.sample_styles {
+                if line.stroke == style.stroke_rgb && line.fill == style.fill_rgb &&
+                    (line.width - style.width_pt).abs() < 0.00001 { break true }
+            } else { false }
+            if !found {
+                out.sample_styles.push(Style { stroke_rgb: line.stroke, fill_rgb: line.fill, width_pt: line.width })
+            }
+        }
+        if req.stroke_rgb is .Some(rgb) && rgb != line.stroke { continue }
+        if req.fill_rgb is .Some(rgb) && rgb != line.fill { continue }
+        if line.width < req.min_width_pt || line.width > req.max_width_pt { continue }
+        out.selected_segments += 1
+        if scale == 0.0 { continue }
+        result.push(Segment {
+            a: calibrated(line.a, scale), b: calibrated(line.b, scale),
+            c1: calibrated(line.c1, scale), c2: calibrated(line.c2, scale),
+            cubic: line.cubic, path: line.path, stroke: line.stroke, fill: line.fill, width: line.width * scale
+        })
+    }
+    result
+}
+
+priv fn propose(req: Request, walls: Vec<Wall>, mut out: Proposal) fails { Invalid } {
+    if walls.len() > 512 { fail Invalid { why: "More than 512 walls. Filter the page by stroke, fill or width." } }
+    if walls.is_empty() {
+        out.uncertainties.push("No wall pairs matched. Check scale and filters or supply measured paths.")
+        return
+    }
+    out.wall_count = walls.len()
+    let height = req.height ?? 2700.0
+    out.assumptions.push("Wall faces and opening types are inferred from vector paths. Openings are empty cuts.")
+    if req.height.is_none() { out.assumptions.push("Wall height assumed 2700 mm.") }
+    for i in 0..walls.len() {
+        let wall = walls[i]
+        let op = Proposed {
+            id: "wall-${i + 1}", start: [wall.a.x, wall.a.y, 0.0], finish: [wall.b.x, wall.b.y, 0.0],
+            height, thickness: wall.thickness
+        }
+        out.wall_lengths_mm.push(distance(wall.a, wall.b))
+        for gap in wall.gaps {
+            let window = gap.kind == "window"
+            let rise = if window { req.window_height ?? 1200.0 } else { req.door_height ?? 2100.0 }
+            let sill = if window { req.sill ?? 900.0 } else { 0.0 }
+            if rise + sill > height - 0.1 { fail Invalid { why: "Opening exceeds the wall. Check the sill and heights." } }
+            if window { out.window_count += 1 } else { out.door_count += 1 }
+            let name = "${gap.kind}-${op.openings.len() + 1}"
+            op.openings.push(Cut { id: move name, x: gap.x, width: gap.width, height: rise, sill })
+        }
+        out.ops.push(move op)
+    }
+    if out.door_count > 0 && req.door_height.is_none() { out.assumptions.push("Door height assumed 2100 mm.") }
+    if out.window_count > 0 {
+        if req.window_height.is_none() { out.assumptions.push("Window height assumed 1200 mm.") }
+        if req.sill.is_none() { out.assumptions.push("Window sill assumed 900 mm.") }
+    }
+}
+
+priv fn shell(req: Request, data: [u8]) -> Proposal fails { Invalid } {
+    let sheet = extract(data, req.page)?
+    let out = Proposal {
+        page: req.page, pages: sheet.pages, page_size_pt: [sheet.width, sheet.height],
+        segments: sheet.lines.len(), uncertainties: sheet.warnings.clone(), scale_mm: .None, tolerance_mm: req.tolerance_mm
+    }
+    let scale = calibration(req, sheet, mut out)?
+    let lines = filtered(req, sheet, scale, mut out)?
+    let walls = if scale > 0.0 {
+        infer(lines, req.min_thickness, req.max_thickness, req.min_length, mut out.uncertainties)?
+    } else { [] }
+    if scale > 0.0 { propose(req, walls, mut out)? }
+    if req.overlay {
+        let png = overlay(sheet, walls, if scale > 0.0 { scale } else { 1.0 }) catch {
+            e => { out.uncertainties.push(e.why); "" }
+        }
+        if !png.is_empty() {
+            out.overlay_png = move png
+            out.legend = "Gray source vectors, teal proposed walls, orange inferred openings. No model changes."
+        }
+    }
+    move out
+}
+
+pub fn plan(input: str) -> str needs { std.sys.Fs } {
+    let req = std.json.decode<Request>(input) catch {
+        e => return "{\"error\":\"Invalid PDF request at byte ${e.at}\"}"
+    }
+    let file = req.file.replace("\\", "/")
+    if !std.text.ascii_lower_str(file).ends_with(".pdf") || file.len() < 7 ||
+       !std.text.is_ascii_alpha(file.byte(0)) || file.byte(1) != ':' || file.byte(2) != '/' ||
+       file[2..file.len()].contains(":") || file.contains("\0") {
+        return r#"{"error":"Expected an absolute local drive path to a PDF."}"#
+    }
+    let data = std.sys.Fs.read_regular_bounded(file, 33554432) catch {
+        std.sys.IoError { .. } => return r#"{"error":"Could not read the PDF. Check the drive path and 32 MiB limit."}"#
+    }
+    try {
+        let proposal = shell(req, data.view_of())?
+        std.json.encode(proposal)
+    } catch { e => "{\"error\":${std.json.encode(e.why)}}" }
+}

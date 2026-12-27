@@ -10,13 +10,14 @@ module SketchupMCP
   FRAME_BYTES = 4 * 1024 * 1024
 
   class Job
+    WRITES = %w[apply undo test_apply rollback_test].freeze
     attr_reader :request, :queued_at, :bytes, :reply, :fingerprint
 
     def initialize(request, bytes)
       @request = request
       @bytes = bytes
-      if %w[apply undo].include?(request['action'])
-        @fingerprint = Digest::SHA256.digest(JSON.generate(request.values_at('action', 'revision', 'scope', 'ops')))
+      if WRITES.include?(request['action'])
+        @fingerprint = Digest::SHA256.digest(JSON.generate(request.values_at('action', 'revision', 'scope', 'ops', 'test_run')))
       end
       @queued_at = Process.clock_gettime(Process::CLOCK_MONOTONIC, :float_millisecond)
       @reply = Queue.new
@@ -79,17 +80,19 @@ module SketchupMCP
       end
     end
 
-    def publish(session, build)
-      unpublish
+    def publish(session, build, title = 'Untitled')
+      unpublish unless session == @session
       @session = session
       metadata = { session: session, port: @server.addr[1], token: @token,
-                   build: build, ruby: RUBY_VERSION, pid: Process.pid }
+                   build: build, ruby: RUBY_VERSION, pid: Process.pid, title: title }
       @file = File.join(@directory, "#{session}.json")
       temporary = "#{@file}.tmp"
-      File.open(temporary, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+      File.open(temporary, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |file|
         file.write(JSON.generate(metadata))
       end
       File.rename(temporary, @file)
+    ensure
+      FileUtils.rm_f(temporary) if temporary
     end
 
     def unpublish
