@@ -22,7 +22,7 @@ Keep `bin`, `share\blood\std-store` and `share\blood\skill` together. The lockfi
 
 ## Build and test
 
-Run `.\tools\build.ps1` from the checkout with the packaged server stopped. It generates `src/catalog.blood` from `schema/*.json`, runs Blood test, check, lint and the release build with `BLOOD_CPU=x86-64`, then packages the EXE, Ruby files, scripts, checksums and documentation in `dist`. The first dependency fetch needs network access. No external runtime is needed for the resulting server.
+Run `.\tools\build.ps1` from the checkout with the packaged server stopped. It generates `src/catalog.blood` from `schema/*.json`, fetches the locked packages, runs Blood test, check, lint and the release build with `BLOOD_CPU=x86-64`, then packages the EXE, Ruby files, scripts, checksums and documentation in `dist`. The first dependency fetch needs network access. No external runtime is needed for the resulting server.
 
 Run each Ruby test in a separate process with Ruby 3.2.2 and 3.4.9. The host doubles use real loopback sockets and simulated model objects. The checked-in recovery trace is compared with the Blood state model.
 

@@ -10,6 +10,8 @@ try {
     if ("$version" -notmatch '^blood 0\.0\.25\b') { throw "Use the pinned Windows toolchain. Found $version" }
     $env:BLOOD_CPU = 'x86-64'
     & "$PSScriptRoot\schemas.ps1"
+    & $Blood pkg fetch
+    if ($LASTEXITCODE) { throw 'Could not fetch the locked packages' }
     $null = [IO.Directory]::CreateDirectory((Join-Path $PWD 'dist'))
     foreach ($verb in 'test','check','lint') {
         & $Blood $verb
