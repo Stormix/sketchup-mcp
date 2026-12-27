@@ -1,3 +1,9 @@
+## 0.3.0 (2026-12-28)
+
+### Features
+
+- Your AI app can now run its own Ruby code in SketchUp without asking. The menu setting and the confirmation for each snippet are gone. This code has full access to your computer, so connect only AI apps you trust.
+
 ## 0.2.0 (2026-12-28)
 
 ### Features

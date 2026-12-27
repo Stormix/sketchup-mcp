@@ -23,7 +23,7 @@ These are the boundaries it intends to keep. A way around one of them is worth r
 
 - **Local connections.** The extension listens on `127.0.0.1` only and expects a random token made for each SketchUp session. The token is in `%LOCALAPPDATA%\SketchupMCP\sessions`. Any program you run as the same Windows user can read it.
 - **AI apps.** A connected app can read and edit the open model, and can send what it reads to its model provider.
-- **Ruby.** Running arbitrary Ruby is off by default. It needs a menu setting and a confirmation in SketchUp for each request, and then has your full user permissions.
+- **Ruby.** A connected AI app can run arbitrary Ruby in SketchUp with your full user permissions. There is no setting or confirmation, so connect only apps you trust with your computer.
 - **Updates.** The updater runs a setup file only if its SHA-256 is in a list signed with the project's key.
 - **Models and drawings.** Imported files can contain text written to steer an AI app. Review what it proposes after it reads something from another person.
 

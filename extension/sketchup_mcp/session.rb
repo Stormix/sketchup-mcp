@@ -9,7 +9,6 @@ module SketchupMCP
     MAX_RECEIPT_BYTES = 16 * 1024 * 1024
 
     attr_reader :model, :revision, :id, :cache, :scope
-    attr_accessor :allow_ruby
 
     def initialize(model)
       @model = model
@@ -20,7 +19,6 @@ module SketchupMCP
       @receipts = {}
       @receipt_bytes = 0
       @used_test_names = {}
-      @allow_ruby = false
     end
 
     def title
@@ -192,7 +190,7 @@ module SketchupMCP
 
     def status
       capabilities = Geometry.capabilities(model).merge(Views.capabilities(model))
-      capabilities['ruby'] = allow_ruby
+      capabilities['ruby'] = true
       capabilities['test_run'] = true
       result = { 'build' => Sketchup.version, 'ruby' => RUBY_VERSION, 'pid' => Process.pid,
                  'title' => title, 'capabilities' => capabilities, 'selection' => agent_selection }
@@ -254,7 +252,7 @@ module SketchupMCP
         end
         return [result]
       end
-      authorize_ruby!(ops.first.fetch('code')) if name == 'ruby'
+      validate_ruby!(ops.first.fetch('code')) if name == 'ruby'
       @referenced = references(ops).flat_map { |ref| ref.split('.') }.to_h { |n| [n, true] }
       edit(ops, run, roots)
     end
@@ -357,14 +355,10 @@ module SketchupMCP
       { 'requested' => true, 'undone' => revision > previous }
     end
 
-    def authorize_ruby!(code)
-      raise 'advanced Ruby is disabled in SketchUp' unless allow_ruby
+    def validate_ruby!(code)
       unless code.is_a?(String) && code.size.between?(1, 1024) && !code.match?(/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/)
         raise 'Ruby code must contain at most 1024 visible characters'
       end
-
-      answer = UI.messagebox("Run this code with full access to your computer?\n\n#{code}", MB_YESNO)
-      raise 'Ruby execution declined' unless answer == IDYES
     end
 
     def select_paths(op)

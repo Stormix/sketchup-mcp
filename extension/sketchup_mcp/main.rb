@@ -69,12 +69,6 @@ module SketchupMCP
       items = UI.menu('Extensions').add_submenu('SketchUp MCP')
       items.add_item('Start local bridge') { start }
       items.add_item('Stop local bridge') { stop }
-      toggle = items.add_item('Allow advanced Ruby for this model session') do
-        @session.allow_ruby = !@session.allow_ruby if @session
-      end
-      items.set_validation_proc(toggle) do
-        @session ? (@session.allow_ruby ? MF_CHECKED : MF_UNCHECKED) : MF_GRAYED
-      end
     end
 
     private

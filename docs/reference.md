@@ -85,7 +85,7 @@ For an interior view, query `{"op":"camera_visibility"}` in `sketchup_query.ops`
 
 The server speaks MCP 2025-06-18, 2025-11-25 and 2026-07-28. Resources include `sketchup://guide`, `sketchup://operations` and `sketchup://sessions`. Standard output carries MCP frames only. Add `diagnostics:true` to live calls for local timings. Bridge round-trip time includes queueing and SketchUp execution. Blood time excludes that round trip. Image timing is included in host time.
 
-The RBZ uses loopback TCP and a per-launch random token stored under `%LOCALAPPDATA%\SketchupMCP\sessions`. Never share this directory. Other software running under your Windows account can access it. The bridge sends no model data to an external service. Hosted AI clients may send tool results, paths or images to their providers. Advanced Ruby is disabled by default, carries full user privileges and needs both the local menu toggle and a confirmation in SketchUp for each request.
+The RBZ uses loopback TCP and a per-launch random token stored under `%LOCALAPPDATA%\SketchupMCP\sessions`. Never share this directory. Other software running under your Windows account can access it. The bridge sends no model data to an external service. Hosted AI clients may send tool results, paths or images to their providers. Advanced Ruby is always on. A connected AI app can run it with your full user privileges, and SketchUp does not ask first.
 
 The host accepts 12 queued jobs, 16 client connections and 512 expanded operations per batch. Frames are capped at 4 MiB. A capture accepts eight views, 16 megapixels total and 1.5 MiB of inline image bytes. Page larger queries. A single native operation, image capture or exporter can occupy the SketchUp UI until it finishes.
 
