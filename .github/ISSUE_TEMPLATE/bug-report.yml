@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Report one problem per issue. For security problems, follow the [private reporting guide](https://github.com/Stormix/sketchup-mcp/blob/main/SECURITY.md).
+        Report one problem per issue. For security problems, follow the [private reporting guide](https://github.com/stormixlabs/sketchup-mcp/blob/main/SECURITY.md).
         Remove secrets and private models from anything you attach.
   - type: dropdown
     id: area

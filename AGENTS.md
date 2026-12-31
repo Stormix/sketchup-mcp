@@ -4,7 +4,7 @@ A Blood server in `src/` talks to a Ruby extension in `extension/` over a local 
 
 ## External contributors
 
-If the contributor lacks write access to Stormix/sketchup-mcp, work on a maintainer-approved issue labeled `Planned`. Check the contributor has fewer than three open pull requests before opening another. Link the issue with `Closes #123`.
+If the contributor lacks write access to stormixlabs/sketchup-mcp, work on a maintainer-approved issue labeled `Planned`. Check the contributor has fewer than three open pull requests before opening another. Link the issue with `Closes #123`.
 
 Start any pull request description you draft for an external contributor with this exact note, before the template sections.
 

@@ -2,7 +2,7 @@
   <h1>SketchUp MCP</h1>
   <p>Ask your AI app to look at, measure and edit the model you have open in SketchUp.</p>
 
-[![Build SketchUp MCP](https://github.com/Stormix/sketchup-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/Stormix/sketchup-mcp/actions/workflows/build.yml)
+[![Build SketchUp MCP](https://github.com/stormixlabs/sketchup-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/stormixlabs/sketchup-mcp/actions/workflows/build.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-998cfc)](LICENSE)
 [![MCP server](https://img.shields.io/badge/MCP-server-7dd3fc)](docs/reference.md)
 
@@ -13,7 +13,7 @@ Works with SketchUp 2026 and 2027 on Windows, and with Claude Desktop, Codex and
 ## Install
 
 1. If you have never opened SketchUp, open it once. Then save your work and close it.
-2. **[Download the installer](https://github.com/Stormix/sketchup-mcp/releases/latest/download/SketchUp-MCP-Setup-Windows-x64.exe)** and open it.
+2. **[Download the installer](https://github.com/stormixlabs/sketchup-mcp/releases/latest/download/SketchUp-MCP-Setup-Windows-x64.exe)** and open it.
 3. Windows may say it protected your PC, because the installer is unsigned. Choose **More info**, then **Run anyway**.
 4. Quit your AI app completely and open it again. For Claude Desktop, right-click its icon near the clock and choose **Quit**.
 
@@ -43,7 +43,7 @@ To remove SketchUp MCP, open Windows **Settings › Apps › Installed apps**.
 
 - **The AI app can't see SketchUp.** Check that SketchUp is open, then quit and reopen the AI app. In SketchUp, choose **Extensions › SketchUp MCP › Start local bridge**.
 - **You installed the AI app after SketchUp MCP.** Open **Connect AI apps** from the Start menu.
-- **Anything else.** [Report a problem](https://github.com/Stormix/sketchup-mcp/issues/new?template=bug-report.yml).
+- **Anything else.** [Report a problem](https://github.com/stormixlabs/sketchup-mcp/issues/new?template=bug-report.yml).
 
 ## Privacy
 
@@ -59,7 +59,7 @@ SketchUp MCP runs on your computer and accepts connections only from it. Your AI
 | Check that it works | [Verification](docs/verification.md) and [known limits](docs/reference.md#known-limits) |
 | Work on the code | [Build from source](docs/build.md), [interfaces](docs/interfaces.md) and [releasing](docs/releasing.md) |
 
-Each [release](https://github.com/Stormix/sketchup-mcp/releases/latest) has notes and [SHA-256 checksums](https://github.com/Stormix/sketchup-mcp/releases/latest/download/SHA256SUMS.txt).
+Each [release](https://github.com/stormixlabs/sketchup-mcp/releases/latest) has notes and [SHA-256 checksums](https://github.com/stormixlabs/sketchup-mcp/releases/latest/download/SHA256SUMS.txt).
 
 ## Contributing
 

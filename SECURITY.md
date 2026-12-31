@@ -2,7 +2,7 @@
 
 ## Report a vulnerability privately
 
-Email [hello@stormix.co](mailto:hello@stormix.co) with “SketchUp MCP security” in the subject. If the [Security tab](https://github.com/Stormix/sketchup-mcp/security) shows **Report a vulnerability**, you can use that form instead.
+Email [hello@stormix.co](mailto:hello@stormix.co) with “SketchUp MCP security” in the subject. If the [Security tab](https://github.com/stormixlabs/sketchup-mcp/security) shows **Report a vulnerability**, you can use that form instead.
 
 Keep the details out of public issues and pull requests until you and the maintainer have agreed on disclosure. Include what you can of the following.
 
@@ -29,4 +29,4 @@ These are the boundaries it intends to keep. A way around one of them is worth r
 
 ## Downloads
 
-Get SketchUp MCP from [GitHub Releases](https://github.com/Stormix/sketchup-mcp/releases) and compare the file with `SHA256SUMS.txt`. The Windows programs are unsigned, so a system warning is expected. The checksums detect a damaged or altered download, but they do not prove who built it.
+Get SketchUp MCP from [GitHub Releases](https://github.com/stormixlabs/sketchup-mcp/releases) and compare the file with `SHA256SUMS.txt`. The Windows programs are unsigned, so a system warning is expected. The checksums detect a damaged or altered download, but they do not prove who built it.

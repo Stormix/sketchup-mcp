@@ -7,7 +7,7 @@ require 'tmpdir'
 
 # Installed next to the extension by the Windows installer. See docs/releasing.md.
 module SketchupMCPUpdater
-  RELEASE = 'https://github.com/Stormix/sketchup-mcp/releases/latest/download/'
+  RELEASE = 'https://github.com/stormixlabs/sketchup-mcp/releases/latest/download/'
   SETUP = 'SketchUp-MCP-Setup-Windows-x64.exe'
   KEY = '@UPDATE_KEY@'
   VERSION_FILE = File.join(ENV.fetch('LOCALAPPDATA'), 'Programs', 'SketchUpMCP', 'VERSION')

@@ -30,7 +30,7 @@ Use **Installed apps** in Windows Settings. This removes the server, the extensi
 
 ## Without the installer
 
-The [ZIP](https://github.com/Stormix/sketchup-mcp/releases/latest/download/SketchUp-MCP-Windows-x64.zip) has the server, the extension as an RBZ file, and scripts to set them up by hand. The [reference](reference.md#set-up-by-hand) explains them. That copy does not update itself. Use one method on each computer.
+The [ZIP](https://github.com/stormixlabs/sketchup-mcp/releases/latest/download/SketchUp-MCP-Windows-x64.zip) has the server, the extension as an RBZ file, and scripts to set them up by hand. The [reference](reference.md#set-up-by-hand) explains them. That copy does not update itself. Use one method on each computer.
 
 ## For contributors
 

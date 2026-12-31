@@ -1,5 +1,5 @@
 ; Built by packaging/installer.ps1, which passes Version, Stage and Output.
-#define Repo "https://github.com/Stormix/sketchup-mcp"
+#define Repo "https://github.com/stormixlabs/sketchup-mcp"
 
 [Setup]
 AppId={{6C1D0C0B-7C39-4A0C-9A55-5B1E3F0E2D27}

@@ -5,8 +5,8 @@ You can help by reproducing a bug, trying an open pull request, improving the do
 ## Before you start
 
 - **Security problems** go in a [private report](SECURITY.md), never a public issue.
-- **Bugs** start with something you saw happen. Search [issues](https://github.com/Stormix/sketchup-mcp/issues) first, then use the [bug report form](https://github.com/Stormix/sketchup-mcp/issues/new?template=bug-report.yml).
-- **New behavior** starts with a [feature request](https://github.com/Stormix/sketchup-mcp/issues/new?template=feature-request.yml). Wait for a maintainer to agree before you build it.
+- **Bugs** start with something you saw happen. Search [issues](https://github.com/stormixlabs/sketchup-mcp/issues) first, then use the [bug report form](https://github.com/stormixlabs/sketchup-mcp/issues/new?template=bug-report.yml).
+- **New behavior** starts with a [feature request](https://github.com/stormixlabs/sketchup-mcp/issues/new?template=feature-request.yml). Wait for a maintainer to agree before you build it.
 
 ## Rules for outside pull requests
 
